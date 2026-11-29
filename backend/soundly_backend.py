@@ -121,57 +121,71 @@ class YtDlpResolver:
         media_extensions = {".aac", ".flac", ".m4a", ".mkv", ".mp3", ".mp4", ".ogg", ".wav", ".webm"}
         media_files = []
         try:
-            with log_path.open("wb") as log_file:
-                with metadata_path.open("wb") as metadata_file:
-                    process = await asyncio.create_subprocess_exec(
-                        self.binary, "--ignore-config", "--no-plugin-dirs", "--no-playlist",
-                        "--use-extractors", "Instagram", "--socket-timeout", "12",
-                        "--retries", "0", "--extractor-retries", "0", "--no-part", "--no-progress",
-                        "--no-simulate", "--impersonate", "chrome",
-                        "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
-                        "--print", "title:%(title)s", "--print", "creator:%(uploader)s",
-                        "--print", "track:%(track)s", "--print", "artist:%(artist)s",
-                        # Soundly only needs the audio. Prefer a native audio-only
-                        # rendition when Instagram exposes one; otherwise use its
-                        # best muxed rendition (which can then be transcoded).
-                        "-f", "bestaudio/best",
-                        "-o", str(output_base.resolve()) + ".%(ext)s", "--",
-                        f"https://www.instagram.com/{job.route}/{job.reel_id}/",
-                        stdout=metadata_file, stderr=log_file,
-                    )
-                    try:
-                        while process.returncode is None:
-                            media_files = [path for path in source.parent.glob(source.stem + ".*")
-                                           if path.suffix.lower() in media_extensions]
-                            if any(path.stat().st_size > MAX_BYTES for path in media_files):
-                                raise ImportErrorDetail("media_too_large", "This Reel exceeds the media size limit.")
-                            await asyncio.sleep(0.15)
-                    finally:
-                        if process.returncode is None:
-                            process.kill()
-                            await process.wait()
-            metadata = {}
-            for line in metadata_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                key, separator, value = line.partition(":")
-                value = value.strip()
-                if separator and value and value.lower() not in {"na", "none"}:
-                    metadata[key] = value
-            job.caption = metadata.get("title")
-            job.creator = metadata.get("creator")
-            job.audio_title = metadata.get("track")
-            job.artist = metadata.get("artist")
-            media_files = [path for path in source.parent.glob(source.stem + ".*")
-                           if path.suffix.lower() in media_extensions]
-            if process.returncode == 0 and media_files:
-                downloaded = max(media_files, key=lambda path: path.stat().st_size)
-                downloaded.replace(source)
-            if process.returncode or not source.is_file() or not 0 < source.stat().st_size <= MAX_BYTES:
+            routes = [job.route, "reel"] if job.route == "p" else [job.route]
+            last_detail, last_exit = "", 0
+            for route in routes:
+                for path in source.parent.glob(source.stem + ".*"):
+                    if path.suffix.lower() in media_extensions:
+                        path.unlink(missing_ok=True)
+                with log_path.open("wb") as log_file:
+                    with metadata_path.open("wb") as metadata_file:
+                        process = await asyncio.create_subprocess_exec(
+                            self.binary, "--ignore-config", "--no-plugin-dirs", "--no-playlist",
+                            "--use-extractors", "Instagram", "--socket-timeout", "12",
+                            "--retries", "0", "--extractor-retries", "0", "--no-part", "--no-progress",
+                            "--no-simulate", "--impersonate", "chrome",
+                            "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
+                            "--print", "title:%(title)s", "--print", "creator:%(uploader)s",
+                            "--print", "track:%(track)s", "--print", "artist:%(artist)s",
+                            # Soundly only needs the audio. Prefer a native audio-only
+                            # rendition when Instagram exposes one; otherwise use its
+                            # best muxed rendition (which can then be transcoded).
+                            "-f", "bestaudio/best",
+                            "-o", str(output_base.resolve()) + ".%(ext)s", "--",
+                            f"https://www.instagram.com/{route}/{job.reel_id}/",
+                            stdout=metadata_file, stderr=log_file,
+                        )
+                        try:
+                            while process.returncode is None:
+                                media_files = [path for path in source.parent.glob(source.stem + ".*")
+                                               if path.suffix.lower() in media_extensions]
+                                if any(path.stat().st_size > MAX_BYTES for path in media_files):
+                                    raise ImportErrorDetail("media_too_large", "This post exceeds the media size limit.")
+                                await asyncio.sleep(0.15)
+                        finally:
+                            if process.returncode is None:
+                                process.kill()
+                                await process.wait()
+                metadata = {}
+                for line in metadata_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    key, separator, value = line.partition(":")
+                    value = value.strip()
+                    if separator and value and value.lower() not in {"na", "none"}:
+                        metadata[key] = value
+                job.caption = metadata.get("title") or job.caption
+                job.creator = metadata.get("creator") or job.creator
+                job.audio_title = metadata.get("track") or job.audio_title
+                job.artist = metadata.get("artist") or job.artist
+                media_files = [path for path in source.parent.glob(source.stem + ".*")
+                               if path.suffix.lower() in media_extensions]
+                if process.returncode == 0 and media_files:
+                    max(media_files, key=lambda path: path.stat().st_size).replace(source)
+                    break
                 with log_path.open("rb") as log_file:
                     log_file.seek(max(0, log_path.stat().st_size - 4096))
-                    detail = log_file.read().decode("utf-8", errors="replace")
-                detail = re.sub(r"https?://\S+", "[url]", detail)
+                    last_detail = log_file.read().decode("utf-8", errors="replace")
+                last_exit = process.returncode
+                if not (route == "p" and "there is no video in this post" in last_detail.lower()):
+                    break
+            if not source.is_file() or not 0 < source.stat().st_size <= MAX_BYTES:
+                detail = re.sub(r"https?://\S+", "[url]", last_detail)
                 logger.warning("yt-dlp could not resolve Reel %s (exit=%s): %s",
-                               job.reel_id, process.returncode, detail[-2000:].strip())
+                               job.reel_id, last_exit, detail[-2000:].strip())
+                if "there is no video in this post" in last_detail.lower():
+                    raise ImportErrorDetail(
+                        "video_unavailable",
+                        "Instagram did not expose a video stream for this post, so Soundly has no audio stream to extract.",
+                    )
                 raise ImportErrorDetail("media_unavailable", "Instagram did not provide a supported public audio stream.")
         finally:
             for path in source.parent.glob(source.stem + ".*"):
