@@ -107,31 +107,45 @@ class YtDlpResolver:
             raise ImportErrorDetail("reel_not_authorized", "This Reel has not been approved for this server.", 403)
         job.state = "Downloading"
         log_path = source.with_name(source.name + ".yt-dlp.log")
+        metadata_path = source.with_name(source.name + ".metadata")
         output_base = source.with_suffix("")
         media_extensions = {".aac", ".flac", ".m4a", ".mkv", ".mp3", ".mp4", ".ogg", ".wav", ".webm"}
         media_files = []
         try:
             with log_path.open("wb") as log_file:
-                process = await asyncio.create_subprocess_exec(
-                    self.binary, "--ignore-config", "--no-plugin-dirs", "--no-playlist",
-                    "--use-extractors", "Instagram", "--socket-timeout", "12",
-                    "--retries", "0", "--extractor-retries", "0", "--no-part", "--no-progress",
-                    "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
-                    "-f", "bestvideo*+bestaudio/best", "--merge-output-format", "mkv",
-                    "-o", str(output_base.resolve()) + ".%(ext)s", "--", f"https://www.instagram.com/reel/{job.reel_id}/",
-                    stdout=asyncio.subprocess.DEVNULL, stderr=log_file,
-                )
-                try:
-                    while process.returncode is None:
-                        media_files = [path for path in source.parent.glob(source.stem + ".*")
-                                       if path.suffix.lower() in media_extensions]
-                        if any(path.stat().st_size > MAX_BYTES for path in media_files):
-                            raise ImportErrorDetail("media_too_large", "This Reel exceeds the media size limit.")
-                        await asyncio.sleep(0.15)
-                finally:
-                    if process.returncode is None:
-                        process.kill()
-                        await process.wait()
+                with metadata_path.open("wb") as metadata_file:
+                    process = await asyncio.create_subprocess_exec(
+                        self.binary, "--ignore-config", "--no-plugin-dirs", "--no-playlist",
+                        "--use-extractors", "Instagram", "--socket-timeout", "12",
+                        "--retries", "0", "--extractor-retries", "0", "--no-part", "--no-progress",
+                        "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
+                        "--print", "title:%(title)s", "--print", "creator:%(uploader)s",
+                        "--print", "track:%(track)s", "--print", "artist:%(artist)s",
+                        "-f", "bestvideo*+bestaudio/best", "--merge-output-format", "mkv",
+                        "-o", str(output_base.resolve()) + ".%(ext)s", "--", f"https://www.instagram.com/reel/{job.reel_id}/",
+                        stdout=metadata_file, stderr=log_file,
+                    )
+                    try:
+                        while process.returncode is None:
+                            media_files = [path for path in source.parent.glob(source.stem + ".*")
+                                           if path.suffix.lower() in media_extensions]
+                            if any(path.stat().st_size > MAX_BYTES for path in media_files):
+                                raise ImportErrorDetail("media_too_large", "This Reel exceeds the media size limit.")
+                            await asyncio.sleep(0.15)
+                    finally:
+                        if process.returncode is None:
+                            process.kill()
+                            await process.wait()
+            metadata = {}
+            for line in metadata_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                key, separator, value = line.partition(":")
+                value = value.strip()
+                if separator and value and value.lower() not in {"na", "none"}:
+                    metadata[key] = value
+            job.caption = metadata.get("title")
+            job.creator = metadata.get("creator")
+            job.audio_title = metadata.get("track")
+            job.artist = metadata.get("artist")
             media_files = [path for path in source.parent.glob(source.stem + ".*")
                            if path.suffix.lower() in media_extensions]
             if process.returncode == 0 and media_files:
@@ -150,6 +164,7 @@ class YtDlpResolver:
                 if path != source and path.suffix.lower() in media_extensions:
                     path.unlink(missing_ok=True)
             log_path.unlink(missing_ok=True)
+            metadata_path.unlink(missing_ok=True)
 
 
 class CobaltResolver:
