@@ -122,7 +122,10 @@ class YtDlpResolver:
                         "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
                         "--print", "title:%(title)s", "--print", "creator:%(uploader)s",
                         "--print", "track:%(track)s", "--print", "artist:%(artist)s",
-                        "-f", "bestvideo*+bestaudio/best", "--merge-output-format", "mkv",
+                        # Soundly only needs the audio. Prefer a native audio-only
+                        # rendition when Instagram exposes one; otherwise use its
+                        # best muxed rendition (which can then be transcoded).
+                        "-f", "bestaudio/best",
                         "-o", str(output_base.resolve()) + ".%(ext)s", "--", f"https://www.instagram.com/reel/{job.reel_id}/",
                         stdout=metadata_file, stderr=log_file,
                     )
@@ -266,6 +269,11 @@ async def extract_audio(source, output):
         detail = re.sub(r"https?://\S+", "[url]", detail)
         logger.warning("FFmpeg audio extraction failed (exit=%s, input=%s, bytes=%s): %s",
                        exit_code, demuxer, source.stat().st_size, detail[-2000:].strip())
+        if "matches no streams" in detail or "matches no stream" in detail:
+            raise ImportErrorDetail(
+                "no_audio_track",
+                "Instagram returned this Reel without a usable audio track. Try again later or use a Reel with audible sound.",
+            )
         raise ImportErrorDetail("invalid_audio", "The media did not contain playable audio.")
     if output.stat().st_size > MAX_BYTES:
         raise ImportErrorDetail("media_too_large", "The full audio exceeds the media size limit.")
