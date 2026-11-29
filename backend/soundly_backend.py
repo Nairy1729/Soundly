@@ -118,6 +118,7 @@ class YtDlpResolver:
                         self.binary, "--ignore-config", "--no-plugin-dirs", "--no-playlist",
                         "--use-extractors", "Instagram", "--socket-timeout", "12",
                         "--retries", "0", "--extractor-retries", "0", "--no-part", "--no-progress",
+                        "--no-simulate",
                         "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
                         "--print", "title:%(title)s", "--print", "creator:%(uploader)s",
                         "--print", "track:%(track)s", "--print", "artist:%(artist)s",
