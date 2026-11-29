@@ -96,10 +96,12 @@ class YtDlpResolver:
         self.binary = shutil.which("yt-dlp")
         if not self.binary:
             raise RuntimeError("Install yt-dlp on the backend PATH.")
-        self.allowed = set(filter(CODE.fullmatch, os.getenv("AUTHORIZED_REELS", "").split(",")))
+        configured = {value.strip() for value in os.getenv("AUTHORIZED_REELS", "").split(",")}
+        self.allow_all = "*" in configured
+        self.allowed = set(filter(CODE.fullmatch, configured))
 
     async def retrieve(self, job, source):
-        if job.reel_id not in self.allowed:
+        if not self.allow_all and job.reel_id not in self.allowed:
             raise ImportErrorDetail("reel_not_authorized", "This Reel has not been approved for this server.", 403)
         job.state = "Downloading"
         process = await asyncio.create_subprocess_exec(
@@ -131,10 +133,12 @@ class CobaltResolver:
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.path:
             raise ValueError("COBALT_URL must be a dedicated trusted origin.")
         self.key = os.getenv("COBALT_API_KEY")
-        self.allowed = set(filter(CODE.fullmatch, os.getenv("AUTHORIZED_REELS", "").split(",")))
+        configured = {value.strip() for value in os.getenv("AUTHORIZED_REELS", "").split(",")}
+        self.allow_all = "*" in configured
+        self.allowed = set(filter(CODE.fullmatch, configured))
 
     async def retrieve(self, job, source):
-        if job.reel_id not in self.allowed:
+        if not self.allow_all and job.reel_id not in self.allowed:
             raise ImportErrorDetail("reel_not_authorized", "This Reel has not been approved for this server.", 403)
         headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
         if self.key:
