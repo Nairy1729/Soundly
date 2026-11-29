@@ -1,0 +1,390 @@
+import asyncio
+from collections import deque
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import time
+from typing import Protocol
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Header, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+import httpx
+from pydantic import BaseModel, Field, ValidationError
+
+ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env")
+MAX_BYTES = 64 * 1024 * 1024
+MAX_IMPORT_BODY = 16 * 1024
+TTL = 1800
+CODE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+
+
+class ImportErrorDetail(Exception):
+    def __init__(self, code, message, status=422, retryable=False):
+        self.code, self.message, self.status, self.retryable = code, message, status, retryable
+
+
+def reel_id(value):
+    try:
+        url = urlsplit(value)
+        match = re.fullmatch(r"/(?:reel|reels)/([A-Za-z0-9_-]{1,32})/?", url.path)
+        if url.scheme == "https" and url.netloc.lower() in {"www.instagram.com", "instagram.com", "m.instagram.com"} and match:
+            return match[1]
+    except ValueError:
+        pass
+    raise ImportErrorDetail("invalid_reel", "Share an Instagram Reel permalink.")
+
+
+def origin(url):
+    parsed = urlsplit(url)
+    return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)
+
+
+def checked_tunnel(base, destination):
+    try:
+        candidate = urlsplit(destination)
+        if (origin(destination) == origin(base) and not candidate.username and not candidate.password
+                and candidate.path == "/tunnel" and candidate.query and not candidate.fragment
+                and "\\" not in destination and not any(c.isspace() for c in destination)):
+            return destination
+    except (ValueError, TypeError):
+        pass
+    raise ImportErrorDetail("unsafe_provider_response", "The provider did not return a trusted media tunnel.")
+
+
+@dataclass
+class Job:
+    id: str
+    reel_id: str
+    state: str = "Queued"
+    creator: str | None = None
+    caption: str | None = None
+    audio_title: str | None = None
+    artist: str | None = None
+    size: int | None = None
+    duration: int | None = None
+    finished_at: float = 0
+    error: dict | None = None
+
+
+class Resolver(Protocol):
+    async def retrieve(self, job: Job, source: Path) -> None: ...
+
+
+class FixtureResolver:
+    async def retrieve(self, job, source):
+        if job.reel_id != "SoundlyFixture":
+            raise ImportErrorDetail("fixture_only", "This server resolves only the synthetic test Reel.")
+        job.creator = "Soundly"
+        job.caption = "Soundly synthetic Reel"
+        job.state = "Downloading"
+        await asyncio.to_thread(shutil.copyfile, ROOT / "fixtures" / "tone.mp4", source)
+
+
+class YtDlpResolver:
+    def __init__(self):
+        self.binary = shutil.which("yt-dlp")
+        if not self.binary:
+            raise RuntimeError("Install yt-dlp on the backend PATH.")
+        self.allowed = set(filter(CODE.fullmatch, os.getenv("AUTHORIZED_REELS", "").split(",")))
+
+    async def retrieve(self, job, source):
+        if job.reel_id not in self.allowed:
+            raise ImportErrorDetail("reel_not_authorized", "This Reel has not been approved for this server.", 403)
+        job.state = "Downloading"
+        process = await asyncio.create_subprocess_exec(
+            self.binary, "--ignore-config", "--no-plugin-dirs", "--no-playlist",
+            "--use-extractors", "Instagram", "--socket-timeout", "12",
+            "--retries", "0", "--extractor-retries", "0", "--no-part",
+            "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
+            "-f", "bestaudio[ext=m4a][protocol=https]/best[ext=mp4][protocol=https]",
+            "-o", str(source.resolve()), "--", f"https://www.instagram.com/reel/{job.reel_id}/",
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            while process.returncode is None:
+                if source.exists() and source.stat().st_size > MAX_BYTES:
+                    raise ImportErrorDetail("media_too_large", "This Reel exceeds the media size limit.")
+                await asyncio.sleep(0.15)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        if process.returncode or not source.is_file() or not 0 < source.stat().st_size <= MAX_BYTES:
+            raise ImportErrorDetail("media_unavailable", "Instagram did not provide a supported public audio stream.")
+
+
+class CobaltResolver:
+    def __init__(self):
+        self.base = os.environ["COBALT_URL"].rstrip("/")
+        parsed = urlsplit(self.base)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.path:
+            raise ValueError("COBALT_URL must be a dedicated trusted origin.")
+        self.key = os.getenv("COBALT_API_KEY")
+        self.allowed = set(filter(CODE.fullmatch, os.getenv("AUTHORIZED_REELS", "").split(",")))
+
+    async def retrieve(self, job, source):
+        if job.reel_id not in self.allowed:
+            raise ImportErrorDetail("reel_not_authorized", "This Reel has not been approved for this server.", 403)
+        headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
+        if self.key:
+            headers["Authorization"] = "Api-Key " + self.key
+        async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
+            url = f"https://www.instagram.com/reel/{job.reel_id}/"
+            async with client.stream("POST", self.base + "/", headers=headers,
+                                     json={"url": url, "downloadMode": "audio", "audioFormat": "mp3", "alwaysProxy": True}) as response:
+                if response.status_code in {429, 502, 503, 504}:
+                    raise ImportErrorDetail("provider_busy", "The Reel provider is temporarily unavailable.", 503, True)
+                if response.status_code in {401, 403}:
+                    raise ImportErrorDetail("provider_access", "The Reel provider rejected access.")
+                if response.status_code != 200:
+                    raise ImportErrorDetail("provider_rejected", "The provider could not resolve permitted audio.")
+                body = bytearray()
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise ImportErrorDetail("provider_response", "The provider returned an unsupported encoding.")
+                async for chunk in response.aiter_raw(chunk_size=65536):
+                    body.extend(chunk)
+                    if len(body) > 65536:
+                        raise ImportErrorDetail("provider_response", "The provider returned an oversized response.")
+            tunnel = parse_cobalt_response(self.base, json.loads(body))
+            job.state = "Downloading"
+            async with client.stream("GET", tunnel, headers={"Accept-Encoding": "identity"}) as stream:
+                if stream.status_code != 200:
+                    raise ImportErrorDetail("download_failed", "The resolved media download failed.", 503, True)
+                if stream.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise ImportErrorDetail("provider_response", "The provider returned an unsupported encoding.")
+                media_type = stream.headers.get("content-type", "").split(";")[0].strip().lower()
+                if not (media_type.startswith(("audio/", "video/")) or media_type == "application/octet-stream"):
+                    raise ImportErrorDetail("not_media", "The provider response did not contain audio or video.")
+                total = 0
+                with source.open("wb") as file:
+                    async for chunk in stream.aiter_raw(chunk_size=65536):
+                        total += len(chunk)
+                        if total > MAX_BYTES:
+                            raise ImportErrorDetail("media_too_large", "This Reel exceeds the media size limit.")
+                        file.write(chunk)
+
+
+def parse_cobalt_response(base, payload):
+    if not isinstance(payload, dict) or payload.get("status") != "tunnel":
+        raise ImportErrorDetail("provider_unsupported", "The provider did not return a single authorized audio stream.")
+    return checked_tunnel(base, payload.get("url"))
+
+
+async def extract_audio(source, output):
+    with source.open("rb") as stream:
+        magic = stream.read(16)
+    if magic[4:8] == b"ftyp":
+        demuxer, options = "mov", ["-enable_drefs", "0"]
+    elif magic.startswith(b"ID3") or len(magic) >= 2 and magic[0] == 255 and magic[1] & 224 == 224:
+        demuxer, options = "mp3", []
+    else:
+        raise ImportErrorDetail("invalid_media", "The provider did not return supported MP4 or MP3 media.")
+    process = await asyncio.create_subprocess_exec(
+        os.getenv("FFMPEG", "ffmpeg"), "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
+        "-f", demuxer, *options, "-i", str(source),
+        "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-ac", "2",
+        "-ar", "44100", "-c:a", "aac", "-b:a", "128k",
+        "-fs", str(MAX_BYTES + 1), "-movflags", "+faststart", str(output),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        exit_code = await asyncio.wait_for(process.wait(), 45)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    if exit_code or not output.is_file() or output.stat().st_size < 100:
+        raise ImportErrorDetail("invalid_audio", "The media did not contain playable audio.")
+    if output.stat().st_size > MAX_BYTES:
+        raise ImportErrorDetail("media_too_large", "The full audio exceeds the media size limit.")
+    try:
+        probe = await asyncio.create_subprocess_exec(
+            os.getenv("FFPROBE", "ffprobe"), "-v", "error", "-f", "mov",
+            "-show_entries", "format=duration", "-of", "csv=p=0", str(output),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return None
+    try:
+        metadata, _ = await asyncio.wait_for(probe.communicate(), 8)
+    finally:
+        if probe.returncode is None:
+            probe.kill()
+            await probe.wait()
+    try:
+        return round(float(metadata) * 1000) if probe.returncode == 0 else None
+    except (ValueError, OverflowError):
+        return None
+
+
+class ImportBody(BaseModel):
+    url: str = Field(max_length=2048)
+
+
+async def read_import_body(request: Request) -> ImportBody:
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > MAX_IMPORT_BODY - len(body):
+            raise ImportErrorDetail("request_too_large", "The import request is too large.", 413)
+        body.extend(chunk)
+    try:
+        return ImportBody.model_validate_json(body)
+    except ValidationError:
+        raise ImportErrorDetail("invalid_request", "Provide a JSON object with a Reel URL.") from None
+
+
+def create_app(resolver=None, token=None, spool=None):
+    token = token or os.getenv("SOUNDLY_TOKEN", "")
+    spool = Path(spool or os.getenv("SOUNDLY_SPOOL", str(ROOT / ".spool")))
+    jobs = {}
+    by_reel = {}
+    requests = deque()
+    workers = set()
+    slots = asyncio.Semaphore(2)
+
+    def authenticate(authorization: str = Header(default="")):
+        if len(token) < 32 or not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+            raise ImportErrorDetail("unauthorized", "Configure the Soundly server access token.", 401)
+
+    def expire():
+        now = time.time()
+        for job in list(jobs.values()):
+            if job.finished_at and job.finished_at + TTL < now:
+                jobs.pop(job.id)
+                if by_reel.get(job.reel_id) == job.id:
+                    by_reel.pop(job.reel_id)
+                (spool / (job.id + ".m4a")).unlink(missing_ok=True)
+
+    async def process(job):
+        source = spool / (job.id + ".source")
+        output = spool / (job.id + ".m4a")
+        try:
+            async with slots:
+                job.state = "Resolving"
+                await asyncio.wait_for(app.state.resolver.retrieve(job, source), 60)
+                job.state = "Processing"
+                job.duration = await extract_audio(source, output)
+                job.size = output.stat().st_size
+                job.state = "Completed"
+        except (TimeoutError, httpx.TransportError):
+            job.error = {"code": "timed_out", "message": "The provider or processor timed out.", "retryable": True}
+        except ImportErrorDetail as exc:
+            job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
+        except (OSError, ValueError):
+            job.error = {"code": "processing_error", "message": "The server could not process the media.", "retryable": False}
+        finally:
+            if job.state != "Completed":
+                if job.error is None:
+                    job.error = {"code": "processing_error", "message": "The server could not process the media.",
+                                 "retryable": True}
+                job.state = "Failed"
+            job.finished_at = time.time()
+            source.unlink(missing_ok=True)
+            if job.state == "Failed":
+                output.unlink(missing_ok=True)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        if len(token) < 32:
+            raise RuntimeError("Use setup.bat or set a random SOUNDLY_TOKEN of at least 32 characters.")
+        provider = os.getenv("RESOLVER", "fixture")
+        if resolver is not None:
+            app.state.resolver = resolver
+        elif provider == "fixture":
+            app.state.resolver = FixtureResolver()
+        elif provider == "yt-dlp":
+            app.state.resolver = YtDlpResolver()
+        elif provider == "cobalt":
+            app.state.resolver = CobaltResolver()
+        else:
+            raise RuntimeError("Unknown resolver provider.")
+        spool.mkdir(parents=True, exist_ok=True)
+        for path in spool.iterdir():
+            if re.fullmatch(r"[a-f0-9]{32}\.(m4a|source)", path.name):
+                path.unlink()
+        async def clean():
+            while True:
+                await asyncio.sleep(30)
+                expire()
+        cleanup = asyncio.create_task(clean())
+        yield
+        tasks = [cleanup, *workers]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(ImportErrorDetail)
+    async def error_handler(request, exc):
+        return JSONResponse({"error": {"code": exc.code, "message": exc.message, "retryable": exc.retryable}},
+                            status_code=exc.status)
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok"}
+
+    @app.post("/api/v1/imports", status_code=202, dependencies=[Depends(authenticate)])
+    async def submit(request: Request):
+        body = await read_import_body(request)
+        code = reel_id(body.url)
+        expire()
+        now = time.monotonic()
+        queue = requests
+        while queue and now - queue[0] > 60:
+            queue.popleft()
+        if len(queue) >= 12:
+            raise ImportErrorDetail("rate_limit", "Too many imports. Try again shortly.", 429, True)
+        queue.append(now)
+        if code in by_reel:
+            existing = jobs[by_reel[code]]
+            if existing.state != "Failed" or not existing.error["retryable"]:
+                return {"jobId": existing.id}
+        if len(workers) >= 8 or len(jobs) >= 100:
+            raise ImportErrorDetail("capacity", "The import queue is full. Try again shortly.", 503, True)
+        job = Job(uuid4().hex, code)
+        jobs[job.id] = job
+        by_reel[code] = job.id
+        task = asyncio.create_task(process(job))
+        workers.add(task)
+        task.add_done_callback(workers.discard)
+        return {"jobId": job.id}
+
+    def get_job(job_id):
+        expire()
+        if job_id not in jobs:
+            raise ImportErrorDetail("unknown_job", "This import expired. Retry the Reel.", 404, True)
+        return jobs[job_id]
+
+    @app.get("/api/v1/imports/{job_id}", dependencies=[Depends(authenticate)])
+    async def status(job_id: str, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        job = get_job(job_id)
+        completed = job.state == "Completed"
+        return {"jobId": job.id, "state": job.state, "reelId": job.reel_id, "creator": job.creator,
+                "caption": job.caption, "audioTitle": job.audio_title, "artist": job.artist, "duration": job.duration,
+                "fileSize": job.size, "mimeType": "audio/mp4" if completed else None,
+                "downloadUrl": f"/api/v1/imports/{job.id}/media" if completed else None, "error": job.error}
+
+    @app.get("/api/v1/imports/{job_id}/media", dependencies=[Depends(authenticate)])
+    async def download(job_id: str):
+        job = get_job(job_id)
+        if job.state != "Completed":
+            raise ImportErrorDetail("not_ready", "The audio is not ready.", 409)
+        return FileResponse(spool / (job.id + ".m4a"), media_type="audio/mp4",
+                            headers={"Cache-Control": "no-store"})
+
+    return app
+
+
+app = create_app()
+

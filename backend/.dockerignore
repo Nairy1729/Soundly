@@ -1,0 +1,5 @@
+.env
+.venv
+.spool
+.backend*
+__pycache__

@@ -1,0 +1,10 @@
+services:
+  soundly:
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:8787:8787"
+    init: true
+    mem_limit: 768m
+    cpus: 2
+    pids_limit: 128

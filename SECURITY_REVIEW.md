@@ -1,0 +1,12 @@
+# Soundly security review
+
+Scope includes the Android share and notification entry points, backup restore, and the Reel import backend. This review uses the triage, root-cause remediation, and verification sections of the [Strix remediation skill](https://github.com/usestrix/strix/blob/main/skills/fix-security-vulnerabilities-with-strix/SKILL.md). The findings are from source review. Severity reflects the prerequisites and impact in Soundly’s current deployment.
+
+| Severity | Finding and impact | Remediation | Verification |
+| --- | --- | --- | --- |
+| Medium | A local app could invoke internal playback, share, or retry commands through the exported share activity. WhatsApp sending still required user interaction. | Route notification actions through a private activity and restrict their handlers to that activity. See `app/src/main/AndroidManifest.xml:24` and `MainActivity.kt:108`. | Debug build and lint passed. The packaged manifest declares the notification activity private. On-device notification behavior remains unverified. |
+| Medium | An authenticated request could consume memory before the Reel import input limit was checked. Validation errors could echo submitted values. | Authenticate before reading the body, cap streamed input at 16 KiB, and return generic validation errors. See `backend/soundly_backend.py:233`. | Backend tests verify authentication precedes size validation, streamed oversized requests return 413, and invalid input is redacted. |
+| Medium | Provider responses could expand during HTTP decompression before the size check, and FFmpeg checked output size only after encoding. | Require identity encoding with bounded reads and set an output limit in FFmpeg. See `backend/soundly_backend.py:137` and `:196`. | The local fixture import still reaches completion and serves playable-format media. Live provider behavior and the FFmpeg size boundary remain unverified. |
+| Low | A user-selected backup could repeat audio references and trigger redundant hashing and media inspection. | Reject repeated references during manifest validation. See `Backup.kt:75`. | Android build, lint, and unit suite passed. A device-level restore test remains unverified. |
+
+The backend suite passed five tests, and the Android suite passed eight. The debug build and lint completed successfully. Autonomous Strix scanning, dependency advisory coverage, and production configuration verification were outside the executed checks.

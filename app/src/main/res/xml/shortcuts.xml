@@ -1,0 +1,4 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+<shortcut android:shortcutId="soundboard" android:enabled="true" android:icon="@drawable/wave" android:shortcutShortLabel="@string/soundboard">
+<intent android:action="com.soundly.audiostickers.BOARD" android:targetPackage="com.soundly.audiostickers" android:targetClass="com.soundly.audiostickers.MainActivity"/>
+</shortcut></shortcuts>
