@@ -24,6 +24,8 @@ load_dotenv(ROOT / ".env")
 MAX_BYTES = 64 * 1024 * 1024
 MAX_IMPORT_BODY = 16 * 1024
 TTL = 1800
+MAX_IMPORTS_PER_HOUR = 20
+MAX_IMPORTS_PER_DAY = 100
 CODE = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 
@@ -339,12 +341,12 @@ def create_app(resolver=None, token=None, spool=None):
         code = reel_id(body.url)
         expire()
         now = time.monotonic()
-        queue = requests
-        while queue and now - queue[0] > 60:
-            queue.popleft()
-        if len(queue) >= 12:
+        while requests and now - requests[0] > 86400:
+            requests.popleft()
+        if len(requests) >= MAX_IMPORTS_PER_DAY:
             raise ImportErrorDetail("rate_limit", "Too many imports. Try again shortly.", 429, True)
-        queue.append(now)
+        if sum(now - submitted < 3600 for submitted in requests) >= MAX_IMPORTS_PER_HOUR:
+            raise ImportErrorDetail("rate_limit", "The server has reached its hourly import limit.", 429, True)
         if code in by_reel:
             existing = jobs[by_reel[code]]
             if existing.state != "Failed" or not existing.error["retryable"]:
@@ -352,6 +354,7 @@ def create_app(resolver=None, token=None, spool=None):
         if len(workers) >= 8 or len(jobs) >= 100:
             raise ImportErrorDetail("capacity", "The import queue is full. Try again shortly.", 503, True)
         job = Job(uuid4().hex, code)
+        requests.append(now)
         jobs[job.id] = job
         by_reel[code] = job.id
         task = asyncio.create_task(process(job))
