@@ -34,9 +34,12 @@ internal fun canonicalReel(value: String): String? = runCatching {
 internal fun reelName(code: String, title: String?, artist: String?, caption: String?, creator: String?): String {
     fun clean(value: String?) = value.orEmpty().replace(Regex("(?:#\\S+|https?://\\S+)"), "")
         .replace(Regex("\\s+"), " ").trim(' ', '-', '·', '|')
-    val track = clean(title)
+    fun useful(value: String) = value.takeUnless {
+        Regex("(?i)^(video|reel|original audio|instagram audio)(?:\\s+by\\s+.+)?$").matches(it)
+    }.orEmpty()
+    val track = useful(clean(title))
     val performer = clean(artist)
-    val details = clean(caption)
+    val details = useful(clean(caption))
     val account = clean(creator)
     val name = when {
         track.isNotBlank() -> listOf(track, performer).filter(String::isNotBlank).joinToString(" — ")
