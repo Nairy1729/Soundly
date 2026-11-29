@@ -8,16 +8,23 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
-data class Playing(val id: String = "", val active: Boolean = false, val position: Long = 0)
+data class Playing(val id: String = "", val active: Boolean = false)
 class Playback(private val context: Context) {
     val state = MutableStateFlow(Playing())
+    val position = MutableStateFlow(0L)
     private var player: ExoPlayer? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     var failure: (() -> Unit)? = null
     init {
         scope.launch {
             while (isActive) {
-                player?.let { state.value = state.value.copy(active = it.isPlaying, position = it.currentPosition) }
+                player?.let {
+                    val current = state.value
+                    if (current.id.isNotEmpty() && current.active != it.isPlaying) {
+                        state.value = current.copy(active = it.isPlaying)
+                    }
+                    position.value = it.currentPosition
+                }
                 delay(90)
             }
         }
@@ -34,6 +41,7 @@ class Playback(private val context: Context) {
         }
         if (same && activePlayer.playWhenReady && activePlayer.playbackState != Player.STATE_ENDED) {
             activePlayer.pause()
+            state.value = state.value.copy(active = false)
             return false
         }
         if (!same) {
@@ -45,13 +53,20 @@ class Playback(private val context: Context) {
             }
             activePlayer.setMediaItem(item.build())
             state.value = Playing(id)
+            position.value = 0L
             activePlayer.prepare()
         } else if (activePlayer.playbackState == Player.STATE_ENDED) activePlayer.seekTo(0)
         activePlayer.play()
+        state.value = Playing(id, true)
         return true
     }
-    fun seek(id: String, position: Long) { if (state.value.id == id) player?.seekTo(position) }
+    fun seek(id: String, position: Long) {
+        if (state.value.id == id) {
+            player?.seekTo(position)
+            this.position.value = position
+        }
+    }
     fun pause() { player?.pause() }
-    fun release() { player?.release(); player = null; state.value = Playing() }
+    fun release() { player?.release(); player = null; state.value = Playing(); position.value = 0L }
 }
 

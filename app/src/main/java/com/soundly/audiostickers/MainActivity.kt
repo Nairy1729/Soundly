@@ -216,7 +216,6 @@ open class MainActivity : ComponentActivity() {
     @Composable private fun Content() {
         val sounds by lib.dao.watch().collectAsState(emptyList())
         val categories by lib.dao.categories().collectAsState(emptyList())
-        val player by app.player.state.collectAsState()
         val snackbar = remember { SnackbarHostState() }
         val main = listOf("Home", "Library", "Packs", "Settings")
         LaunchedEffect(message) { if (message.isNotEmpty()) { snackbar.showSnackbar(message); message = "" } }
@@ -256,12 +255,12 @@ open class MainActivity : ComponentActivity() {
                         CircularProgressIndicator(Modifier.padding(20.dp))
                     }
                 } else when (page) {
-                    "Editor" -> draft?.let { Editor(it, names, player) }
+                    "Editor" -> draft?.let { Editor(it, names) }
                     "Packs" -> PackScreen(lib, activePack, sounds, { play(it) }, { share(it, true) }) { work("Updating pack", it) }
                     "Settings" -> Settings(sounds.sumOf { it.bytes })
                     "Categories" -> Categories(names, sounds)
                     "Diagnostics" -> Diagnostics()
-                    else -> Collection(sounds, names, player)
+                    else -> Collection(sounds, names)
                 }
             }
         }
@@ -278,7 +277,7 @@ open class MainActivity : ComponentActivity() {
         }, confirmButton = { TextButton({ job?.cancel() }) { Text("Cancel") } })
     }
 
-    @Composable private fun Collection(sounds: List<Sound>, categories: List<String>, player: Playing) {
+    @Composable private fun Collection(sounds: List<Sound>, categories: List<String>) {
         var query by remember(page) { mutableStateOf("") }
         var category by remember(page) { mutableStateOf("All categories") }
         var sort by remember { mutableStateOf("Newest") }
@@ -394,7 +393,7 @@ open class MainActivity : ComponentActivity() {
             items(filtered.chunked(if (grid) 2 else 1), key = { it.first().id }) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     row.forEach { sound ->
-                        SoundCard(sound, player, Modifier.weight(1f), grid, selection?.contains(sound.id),
+                        SoundCard(sound, Modifier.weight(1f), grid, selection?.contains(sound.id),
                             select = {
                                 val current = selection.orEmpty()
                                 selection = if (sound.id in current) current - sound.id else current + sound.id
@@ -447,10 +446,16 @@ open class MainActivity : ComponentActivity() {
     }
 
     @OptIn(ExperimentalFoundationApi::class)
-    @Composable private fun SoundCard(sound: Sound, player: Playing, modifier: Modifier, compact: Boolean,
+    @Composable private fun SoundCard(sound: Sound, modifier: Modifier, compact: Boolean,
                                        selected: Boolean?, select: () -> Unit, action: (String) -> Unit) {
         var expanded by remember { mutableStateOf(false) }
+        val player by app.player.state.collectAsState()
         val active = player.id == sound.id
+        var position by remember(sound.id) { mutableLongStateOf(0L) }
+        LaunchedEffect(active) {
+            if (active) app.player.position.collect { position = it }
+            else position = 0L
+        }
         val hasAudio = sound.file != null
         var hasOriginal by remember(sound.file) { mutableStateOf(false) }
         LaunchedEffect(sound.file) { hasOriginal = lib.dao.original(sound.id) != null }
@@ -490,7 +495,7 @@ open class MainActivity : ComponentActivity() {
                     }
                 }
                 if (hasAudio) {
-                    Wave(levels, if (active) player.position.toFloat() / sound.duration.coerceAtLeast(1) else 0f,
+                    Wave(levels, if (active) position.toFloat() / sound.duration.coerceAtLeast(1) else 0f,
                         Modifier.fillMaxWidth().padding(top = 8.dp).height(31.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         TextButton({ play(sound) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
@@ -516,8 +521,10 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun Editor(item: EditorSource, categories: List<String>, player: Playing) {
+    @Composable private fun Editor(item: EditorSource, categories: List<String>) {
         key(item.details.id) {
+            val player by app.player.state.collectAsState()
+            val position by app.player.position.collectAsState()
             val total = item.details.duration.coerceAtLeast(1)
             val maxClip = total
             val defaultEnd = total
@@ -543,8 +550,8 @@ open class MainActivity : ComponentActivity() {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Trim your sound", style = MaterialTheme.typography.headlineSmall)
                 Text("Drag the handles or use the sliders. Try 3–15 seconds for a quick reaction.")
-                val position = if (player.id == previewId) start + player.position else start
-                Wave(remember(item.details.waveform) { item.details.levels() }, position.toFloat() / total, Modifier.fillMaxWidth().height(92.dp).pointerInput(total) {
+                val previewPosition = if (player.id == previewId) start + position else start
+                Wave(remember(item.details.waveform) { item.details.levels() }, previewPosition.toFloat() / total, Modifier.fillMaxWidth().height(92.dp).pointerInput(total) {
                     var left = true
                     detectDragGestures(onDragStart = {
                         val t = (it.x / size.width * total).toLong()
@@ -583,7 +590,7 @@ open class MainActivity : ComponentActivity() {
                 }
                 if (player.id == previewId) {
                     Text("Preview position")
-                    Slider(player.position.toFloat().coerceIn(0f, (end - start).toFloat()),
+                    Slider(position.toFloat().coerceIn(0f, (end - start).toFloat()),
                         { app.player.seek(previewId, it.toLong()) }, valueRange = 0f..(end - start).toFloat())
                 }
                 val selectionLength = end - start

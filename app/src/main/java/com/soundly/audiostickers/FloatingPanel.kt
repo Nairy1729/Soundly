@@ -45,18 +45,27 @@ internal fun FloatingSettings(activity: ComponentActivity) {
     var left by remember { mutableStateOf(prefs.getBoolean("bubble_left", false)) }
     var allowed by remember { mutableStateOf(prefs.getStringSet(ALLOWED_APPS, emptySet()).orEmpty().toSet()) }
     var picker by remember { mutableStateOf(false) }
-    val apps = remember {
-        val manager = activity.packageManager
-        manager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-            .filter { it.activityInfo.packageName != activity.packageName }
-            .distinctBy { it.activityInfo.packageName }
-            .map { it.activityInfo.packageName to it.loadLabel(manager).toString() }
-            .sortedBy { it.second.lowercase() }
+    var apps by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var loadingApps by remember { mutableStateOf(false) }
+    LaunchedEffect(picker) {
+        if (picker && apps.isEmpty() && !loadingApps) {
+            loadingApps = true
+            apps = withContext(Dispatchers.IO) {
+                val manager = activity.packageManager
+                manager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                    .filter { it.activityInfo.packageName != activity.packageName }
+                    .distinctBy { it.activityInfo.packageName }
+                    .map { it.activityInfo.packageName to it.loadLabel(manager).toString() }
+                    .sortedBy { it.second.lowercase() }
+            }
+            loadingApps = false
+        }
     }
     Text("Floating soundboard")
     TextButton({ picker = true }) { Text("Allowed apps (${allowed.size})") }
     if (picker) AlertDialog(onDismissRequest = { picker = false }, title = { Text("Show the bubble in") },
         text = {
+            if (loadingApps) LinearProgressIndicator()
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 items(apps, key = { it.first }) { (id, label) ->
                     Row {
@@ -162,12 +171,12 @@ class FloatingPanel : Service() {
         super.onCreate()
         prefs.registerOnSharedPreferenceChangeListener(listener)
         scope.launch {
-            app.player.state.collect { state ->
+            combine(app.player.state, app.player.position) { state, position -> state to position }.collect { (state, position) ->
                 previewTiles.forEach { (id, tile) ->
                     val playing = state.id == id && state.active
                     tile.waveform.update(playing, if (state.id == id)
-                        state.position.toFloat() / tile.duration.coerceAtLeast(1) else 0f)
-                    val label = if (playing) "Ⅱ  " + timeLabel(state.position) else "▶  " + timeLabel(tile.duration)
+                        position.toFloat() / tile.duration.coerceAtLeast(1) else 0f)
+                    val label = if (playing) "Ⅱ  " + timeLabel(position) else "▶  " + timeLabel(tile.duration)
                     if (tile.status.text.toString() != label) tile.status.text = label
                 }
             }
@@ -506,9 +515,10 @@ class FloatingPanel : Service() {
             background = rounded(0x354D3A67, 10)
         }, LinearLayout.LayoutParams(dp(31), dp(31)))
         val state = app.player.state.value
+        val position = app.player.position.value
         val playing = state.id == sound.id && state.active
         val status = TextView(this).apply {
-            text = if (playing) "Ⅱ  " + timeLabel(state.position) else "▶  " + timeLabel(sound.duration)
+            text = if (playing) "Ⅱ  " + timeLabel(position) else "▶  " + timeLabel(sound.duration)
             textSize = 11f
             setTextColor(accent)
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -525,7 +535,7 @@ class FloatingPanel : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }, LinearLayout.LayoutParams(-1, 0, 1f))
         val wave = OverlayWave(this, sound.levels(), accent)
-        wave.update(playing, if (state.id == sound.id) state.position.toFloat() / sound.duration.coerceAtLeast(1) else 0f)
+        wave.update(playing, if (state.id == sound.id) position.toFloat() / sound.duration.coerceAtLeast(1) else 0f)
         tile.addView(wave, LinearLayout.LayoutParams(-1, dp(17)))
         previewTiles[sound.id] = TilePreview(wave, status, sound.duration)
         tile.setOnClickListener {
