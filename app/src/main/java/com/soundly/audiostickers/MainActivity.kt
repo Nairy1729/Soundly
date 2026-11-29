@@ -126,7 +126,15 @@ open class MainActivity : ComponentActivity() {
                 lastShare = "${intent.action?.substringAfterLast('.')} · text ${payload.link != null} · media ${payload.media.isNotEmpty()}"
                 if (payload.invalid) message = "Some shared content was invalid. Select the file again."
                 if (payload.media.isNotEmpty()) queue.addAll(payload.media.map { it to payload.link })
-                else payload.link?.let { url -> canonicalReel(url)?.let(::startReel) ?: run { link = url } }
+                else payload.link?.let { url ->
+                    val reel = canonicalReel(url)
+                    if (reel != null) startReel(reel)
+                    else message = if (runCatching { sourceName(url) }.getOrNull() == "Instagram") {
+                        "Couldn't recognize that Reel link. Open the Reel itself and share it to Soundly again."
+                    } else {
+                        "Soundly can import Instagram Reel links or video files."
+                    }
+                }
             }
         }
     }
