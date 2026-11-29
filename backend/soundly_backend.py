@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -27,6 +28,7 @@ TTL = 1800
 MAX_IMPORTS_PER_HOUR = 20
 MAX_IMPORTS_PER_DAY = 100
 CODE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+logger = logging.getLogger("soundly")
 
 
 class ImportErrorDetail(Exception):
@@ -210,15 +212,20 @@ async def extract_audio(source, output):
         "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-ac", "2",
         "-ar", "44100", "-c:a", "aac", "-b:a", "128k",
         "-fs", str(MAX_BYTES + 1), "-movflags", "+faststart", str(output),
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
     )
     try:
-        exit_code = await asyncio.wait_for(process.wait(), 45)
+        _, stderr = await asyncio.wait_for(process.communicate(), 45)
     finally:
         if process.returncode is None:
             process.kill()
             await process.wait()
+    exit_code = process.returncode
     if exit_code or not output.is_file() or output.stat().st_size < 100:
+        detail = stderr.decode("utf-8", errors="replace")
+        detail = re.sub(r"https?://\S+", "[url]", detail)
+        logger.warning("FFmpeg audio extraction failed (exit=%s, input=%s, bytes=%s): %s",
+                       exit_code, demuxer, source.stat().st_size, detail[-2000:].strip())
         raise ImportErrorDetail("invalid_audio", "The media did not contain playable audio.")
     if output.stat().st_size > MAX_BYTES:
         raise ImportErrorDetail("media_too_large", "The full audio exceeds the media size limit.")
