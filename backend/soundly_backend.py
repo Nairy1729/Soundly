@@ -109,7 +109,7 @@ class YtDlpResolver:
             "--use-extractors", "Instagram", "--socket-timeout", "12",
             "--retries", "0", "--extractor-retries", "0", "--no-part",
             "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
-            "-f", "bestaudio[ext=m4a][protocol=https]/best[ext=mp4][protocol=https]",
+            "-f", "bestaudio[protocol=https]/best[protocol=https]",
             "-o", str(source.resolve()), "--", f"https://www.instagram.com/reel/{job.reel_id}/",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
         )
@@ -190,10 +190,20 @@ async def extract_audio(source, output):
         magic = stream.read(16)
     if magic[4:8] == b"ftyp":
         demuxer, options = "mov", ["-enable_drefs", "0"]
+    elif magic.startswith(bytes.fromhex("1a45dfa3")):
+        demuxer, options = "matroska", []
+    elif magic.startswith(b"OggS"):
+        demuxer, options = "ogg", []
+    elif magic.startswith(b"fLaC"):
+        demuxer, options = "flac", []
+    elif magic.startswith(b"RIFF") and magic[8:12] == b"WAVE":
+        demuxer, options = "wav", []
+    elif len(magic) >= 2 and magic[:2] == b"\xff\xf1":
+        demuxer, options = "aac", []
     elif magic.startswith(b"ID3") or len(magic) >= 2 and magic[0] == 255 and magic[1] & 224 == 224:
         demuxer, options = "mp3", []
     else:
-        raise ImportErrorDetail("invalid_media", "The provider did not return supported MP4 or MP3 media.")
+        raise ImportErrorDetail("invalid_media", "The provider returned an unsupported audio format.")
     process = await asyncio.create_subprocess_exec(
         os.getenv("FFMPEG", "ffmpeg"), "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
         "-f", demuxer, *options, "-i", str(source),
