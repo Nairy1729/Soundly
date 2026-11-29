@@ -688,7 +688,7 @@ open class MainActivity : ComponentActivity() {
         }
         details?.let { title ->
             AlertDialog({ details = null }, title = { Text(title) }, text = { Text(when (title) {
-                "Privacy" -> "Soundly stores audio locally. You choose when and where to share saved clips or export a backup. Only use audio you have permission to import or share."
+                "Privacy" -> "Soundly stores audio locally. When Reel details lack a useful track name, it can use on-device speech recognition on a short audio sample to suggest a library name. The sample stays on your device. You choose when and where to share saved clips or export a backup. Only use audio you have permission to import or share."
                 "Open-source licenses" -> "AndroidX Activity, Compose, Core, Room, Media3, Kotlin and Coroutines use Apache License 2.0. Starter sounds are original synthesized effects."
                 else -> "Soundly 1.0.0\nSay it with sound."
             }) }, confirmButton = { TextButton({ details = null }) { Text("Close") } })
