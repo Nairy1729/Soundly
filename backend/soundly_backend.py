@@ -114,7 +114,7 @@ class YtDlpResolver:
                     "--use-extractors", "Instagram", "--socket-timeout", "12",
                     "--retries", "0", "--extractor-retries", "0", "--no-part", "--no-progress",
                     "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
-                    "-f", "bestaudio[protocol=https]/best[protocol=https]",
+                    "-f", "bestaudio[protocol=https]/best[acodec!=none][protocol=https]",
                     "-o", str(source.resolve()), "--", f"https://www.instagram.com/reel/{job.reel_id}/",
                     stdout=asyncio.subprocess.DEVNULL, stderr=log_file,
                 )
