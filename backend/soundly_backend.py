@@ -106,26 +106,37 @@ class YtDlpResolver:
         if not self.allow_all and job.reel_id not in self.allowed:
             raise ImportErrorDetail("reel_not_authorized", "This Reel has not been approved for this server.", 403)
         job.state = "Downloading"
-        process = await asyncio.create_subprocess_exec(
-            self.binary, "--ignore-config", "--no-plugin-dirs", "--no-playlist",
-            "--use-extractors", "Instagram", "--socket-timeout", "12",
-            "--retries", "0", "--extractor-retries", "0", "--no-part",
-            "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
-            "-f", "bestaudio[protocol=https]/best[protocol=https]",
-            "-o", str(source.resolve()), "--", f"https://www.instagram.com/reel/{job.reel_id}/",
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-        )
+        log_path = source.with_name(source.name + ".yt-dlp.log")
         try:
-            while process.returncode is None:
-                if source.exists() and source.stat().st_size > MAX_BYTES:
-                    raise ImportErrorDetail("media_too_large", "This Reel exceeds the media size limit.")
-                await asyncio.sleep(0.15)
+            with log_path.open("wb") as log_file:
+                process = await asyncio.create_subprocess_exec(
+                    self.binary, "--ignore-config", "--no-plugin-dirs", "--no-playlist",
+                    "--use-extractors", "Instagram", "--socket-timeout", "12",
+                    "--retries", "0", "--extractor-retries", "0", "--no-part", "--no-progress",
+                    "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
+                    "-f", "bestaudio[protocol=https]/best[protocol=https]",
+                    "-o", str(source.resolve()), "--", f"https://www.instagram.com/reel/{job.reel_id}/",
+                    stdout=asyncio.subprocess.DEVNULL, stderr=log_file,
+                )
+                try:
+                    while process.returncode is None:
+                        if source.exists() and source.stat().st_size > MAX_BYTES:
+                            raise ImportErrorDetail("media_too_large", "This Reel exceeds the media size limit.")
+                        await asyncio.sleep(0.15)
+                finally:
+                    if process.returncode is None:
+                        process.kill()
+                        await process.wait()
+            if process.returncode or not source.is_file() or not 0 < source.stat().st_size <= MAX_BYTES:
+                with log_path.open("rb") as log_file:
+                    log_file.seek(max(0, log_path.stat().st_size - 4096))
+                    detail = log_file.read().decode("utf-8", errors="replace")
+                detail = re.sub(r"https?://\S+", "[url]", detail)
+                logger.warning("yt-dlp could not resolve Reel %s (exit=%s): %s",
+                               job.reel_id, process.returncode, detail[-2000:].strip())
+                raise ImportErrorDetail("media_unavailable", "Instagram did not provide a supported public audio stream.")
         finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
-        if process.returncode or not source.is_file() or not 0 < source.stat().st_size <= MAX_BYTES:
-            raise ImportErrorDetail("media_unavailable", "Instagram did not provide a supported public audio stream.")
+            log_path.unlink(missing_ok=True)
 
 
 class CobaltResolver:
