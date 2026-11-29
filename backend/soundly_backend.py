@@ -107,6 +107,9 @@ class YtDlpResolver:
             raise ImportErrorDetail("reel_not_authorized", "This Reel has not been approved for this server.", 403)
         job.state = "Downloading"
         log_path = source.with_name(source.name + ".yt-dlp.log")
+        output_base = source.with_suffix("")
+        media_extensions = {".aac", ".flac", ".m4a", ".mkv", ".mp3", ".mp4", ".ogg", ".wav", ".webm"}
+        media_files = []
         try:
             with log_path.open("wb") as log_file:
                 process = await asyncio.create_subprocess_exec(
@@ -114,19 +117,26 @@ class YtDlpResolver:
                     "--use-extractors", "Instagram", "--socket-timeout", "12",
                     "--retries", "0", "--extractor-retries", "0", "--no-part", "--no-progress",
                     "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
-                    "-f", "bestaudio[protocol=https]/best[acodec!=none][protocol=https]",
-                    "-o", str(source.resolve()), "--", f"https://www.instagram.com/reel/{job.reel_id}/",
+                    "-f", "bestvideo*+bestaudio/best", "--merge-output-format", "mkv",
+                    "-o", str(output_base.resolve()) + ".%(ext)s", "--", f"https://www.instagram.com/reel/{job.reel_id}/",
                     stdout=asyncio.subprocess.DEVNULL, stderr=log_file,
                 )
                 try:
                     while process.returncode is None:
-                        if source.exists() and source.stat().st_size > MAX_BYTES:
+                        media_files = [path for path in source.parent.glob(source.stem + ".*")
+                                       if path.suffix.lower() in media_extensions]
+                        if any(path.stat().st_size > MAX_BYTES for path in media_files):
                             raise ImportErrorDetail("media_too_large", "This Reel exceeds the media size limit.")
                         await asyncio.sleep(0.15)
                 finally:
                     if process.returncode is None:
                         process.kill()
                         await process.wait()
+            media_files = [path for path in source.parent.glob(source.stem + ".*")
+                           if path.suffix.lower() in media_extensions]
+            if process.returncode == 0 and media_files:
+                downloaded = max(media_files, key=lambda path: path.stat().st_size)
+                downloaded.replace(source)
             if process.returncode or not source.is_file() or not 0 < source.stat().st_size <= MAX_BYTES:
                 with log_path.open("rb") as log_file:
                     log_file.seek(max(0, log_path.stat().st_size - 4096))
@@ -136,6 +146,9 @@ class YtDlpResolver:
                                job.reel_id, process.returncode, detail[-2000:].strip())
                 raise ImportErrorDetail("media_unavailable", "Instagram did not provide a supported public audio stream.")
         finally:
+            for path in source.parent.glob(source.stem + ".*"):
+                if path != source and path.suffix.lower() in media_extensions:
+                    path.unlink(missing_ok=True)
             log_path.unlink(missing_ok=True)
 
 
