@@ -37,14 +37,22 @@ class ImportErrorDetail(Exception):
 
 
 def reel_id(value):
+    parts = reel_parts(value)
+    if parts:
+        return parts[1]
+    raise ImportErrorDetail("invalid_reel", "Share an Instagram video permalink.")
+
+
+def reel_parts(value):
     try:
         url = urlsplit(value)
-        match = re.fullmatch(r"/(?:reel|reels)/([A-Za-z0-9_-]{1,32})/?", url.path)
+        match = re.fullmatch(r"/(reel|reels|p)/([A-Za-z0-9_-]{1,32})/?", url.path)
         if url.scheme == "https" and url.netloc.lower() in {"www.instagram.com", "instagram.com", "m.instagram.com"} and match:
-            return match[1]
+            route = "p" if match[1] == "p" else "reel"
+            return route, match[2]
     except ValueError:
         pass
-    raise ImportErrorDetail("invalid_reel", "Share an Instagram Reel permalink.")
+    return None
 
 
 def origin(url):
@@ -68,6 +76,7 @@ def checked_tunnel(base, destination):
 class Job:
     id: str
     reel_id: str
+    route: str = "reel"
     state: str = "Queued"
     creator: str | None = None
     caption: str | None = None
@@ -126,7 +135,8 @@ class YtDlpResolver:
                         # rendition when Instagram exposes one; otherwise use its
                         # best muxed rendition (which can then be transcoded).
                         "-f", "bestaudio/best",
-                        "-o", str(output_base.resolve()) + ".%(ext)s", "--", f"https://www.instagram.com/reel/{job.reel_id}/",
+                        "-o", str(output_base.resolve()) + ".%(ext)s", "--",
+                        f"https://www.instagram.com/{job.route}/{job.reel_id}/",
                         stdout=metadata_file, stderr=log_file,
                     )
                     try:
@@ -189,7 +199,7 @@ class CobaltResolver:
         if self.key:
             headers["Authorization"] = "Api-Key " + self.key
         async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
-            url = f"https://www.instagram.com/reel/{job.reel_id}/"
+            url = f"https://www.instagram.com/{job.route}/{job.reel_id}/"
             async with client.stream("POST", self.base + "/", headers=headers,
                                      json={"url": url, "downloadMode": "audio", "audioFormat": "mp3", "alwaysProxy": True}) as response:
                 if response.status_code in {429, 502, 503, 504}:
@@ -407,7 +417,9 @@ def create_app(resolver=None, token=None, spool=None):
     @app.post("/api/v1/imports", status_code=202, dependencies=[Depends(authenticate)])
     async def submit(request: Request):
         body = await read_import_body(request)
-        code = reel_id(body.url)
+        route, code = reel_parts(body.url) or (None, None)
+        if route is None:
+            raise ImportErrorDetail("invalid_reel", "Share an Instagram video permalink.")
         expire()
         now = time.monotonic()
         while requests and now - requests[0] > 86400:
@@ -422,7 +434,7 @@ def create_app(resolver=None, token=None, spool=None):
                 return {"jobId": existing.id}
         if len(workers) >= 8 or len(jobs) >= 100:
             raise ImportErrorDetail("capacity", "The import queue is full. Try again shortly.", 503, True)
-        job = Job(uuid4().hex, code)
+        job = Job(uuid4().hex, code, route)
         requests.append(now)
         jobs[job.id] = job
         by_reel[code] = job.id

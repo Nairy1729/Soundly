@@ -31,10 +31,13 @@ private val shortCode = Regex("[A-Za-z0-9_-]{1,32}")
 
 internal fun canonicalReel(value: String): String? = runCatching {
     val uri = URI(value)
-    val match = Regex("/(?:reel|reels)/([A-Za-z0-9_-]{1,32})/?").matchEntire(uri.rawPath)
+    val match = Regex("/(reel|reels|p)/([A-Za-z0-9_-]{1,32})/?").matchEntire(uri.rawPath)
     val valid = uri.scheme == "https" && uri.rawAuthority.lowercase(Locale.ROOT) in
         setOf("www.instagram.com", "instagram.com", "m.instagram.com")
-    if (valid && match != null) "https://www.instagram.com/reel/${match.groupValues[1]}/" else null
+    if (valid && match != null) {
+        val route = if (match.groupValues[1] == "p") "p" else "reel"
+        "https://www.instagram.com/$route/${match.groupValues[2]}/"
+    } else null
 }.getOrNull()
 
 private fun usefulReelText(value: String?): String {
