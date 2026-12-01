@@ -428,6 +428,10 @@ def create_app(resolver=None, token=None, spool=None):
     async def health():
         return {"status": "ok"}
 
+    @app.head("/health")
+    async def health_head():
+        return Response(status_code=200)
+
     @app.post("/api/v1/imports", status_code=202, dependencies=[Depends(authenticate)])
     async def submit(request: Request):
         body = await read_import_body(request)
