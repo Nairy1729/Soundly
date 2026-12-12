@@ -27,27 +27,30 @@ class BackendTests(unittest.TestCase):
     def test_missing_audio_retries_with_video_rendition(self):
         selections = []
 
-        class TwoRenditionResolver(YtDlpResolver):
+        class MultipleRenditionResolver(YtDlpResolver):
             def __init__(self):
                 pass
 
             async def retrieve(self, job, source, *, format_selector="bestaudio/best"):
                 selections.append(format_selector)
                 await FixtureResolver().retrieve(job, source)
+                return f"rendition-{len(selections)}"
 
         async def extract_after_first_rendition(source, output):
-            if len(selections) == 1:
-                raise ImportErrorDetail("no_audio_track", "First rendition had no audio.")
+            if len(selections) < 3:
+                raise ImportErrorDetail("no_audio_track", "Rendition had no audio.")
             return await extract_audio(source, output)
 
         with tempfile.TemporaryDirectory() as spool, patch(
             "soundly_backend.extract_audio", extract_after_first_rendition
-        ), TestClient(create_app(TwoRenditionResolver(), TOKEN, spool)) as client:
+        ), TestClient(create_app(MultipleRenditionResolver(), TOKEN, spool)) as client:
             job_id = client.post(IMPORTS, headers=AUTH, json={"url": REEL}).json()["jobId"]
             job = self.wait(client, job_id)
             self.assertEqual(job["state"], "Completed", job)
-            self.assertEqual(len(selections), 2)
+            self.assertEqual(len(selections), 3)
             self.assertIn("best[ext=mp4]", selections[1])
+            self.assertIn("[format_id!=rendition-1]", selections[1])
+            self.assertIn("[format_id!=rendition-1][format_id!=rendition-2]", selections[2])
             self.assertEqual(client.get(job["downloadUrl"], headers=AUTH).status_code, 200)
 
     def test_public_import_default_matches_production_host(self):

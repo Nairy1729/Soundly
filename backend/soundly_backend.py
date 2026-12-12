@@ -89,7 +89,7 @@ class Job:
 
 
 class Resolver(Protocol):
-    async def retrieve(self, job: Job, source: Path) -> None: ...
+    async def retrieve(self, job: Job, source: Path) -> str | None: ...
 
 
 class FixtureResolver:
@@ -120,6 +120,7 @@ class YtDlpResolver:
         output_base = source.with_suffix("")
         media_extensions = {".aac", ".flac", ".m4a", ".mkv", ".mp3", ".mp4", ".ogg", ".wav", ".webm"}
         media_files = []
+        selected_format = None
         try:
             routes = [job.route, "reel"] if job.route == "p" else [job.route]
             last_detail, last_exit = "", 0
@@ -137,6 +138,7 @@ class YtDlpResolver:
                             "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
                             "--print", "title:%(title)s", "--print", "creator:%(uploader)s",
                             "--print", "track:%(track)s", "--print", "artist:%(artist)s",
+                            "--print", "format:%(format_id)s",
                             "-f", format_selector,
                             "-o", str(output_base.resolve()) + ".%(ext)s", "--",
                             f"https://www.instagram.com/{route}/{job.reel_id}/",
@@ -167,6 +169,7 @@ class YtDlpResolver:
                                if path.suffix.lower() in media_extensions]
                 if process.returncode == 0 and media_files:
                     max(media_files, key=lambda path: path.stat().st_size).replace(source)
+                    selected_format = metadata.get("format")
                     break
                 with log_path.open("rb") as log_file:
                     log_file.seek(max(0, log_path.stat().st_size - 4096))
@@ -184,6 +187,7 @@ class YtDlpResolver:
                         "Instagram did not expose a video stream for this post, so Verya has no audio stream to extract.",
                     )
                 raise ImportErrorDetail("media_unavailable", "Instagram did not provide a supported public audio stream.")
+            return selected_format
         finally:
             for path in source.parent.glob(source.stem + ".*"):
                 if path != source and path.suffix.lower() in media_extensions:
@@ -379,20 +383,40 @@ def create_app(resolver=None, token=None, spool=None, public_imports=None):
         try:
             async with slots:
                 job.state = "Resolving"
-                await asyncio.wait_for(app.state.resolver.retrieve(job, source), 60)
+                resolver = app.state.resolver
+                selected_format = await asyncio.wait_for(resolver.retrieve(job, source), 60)
                 job.state = "Processing"
                 try:
                     job.duration = await extract_audio(source, output)
                 except ImportErrorDetail as error:
-                    if error.code != "no_audio_track" or not isinstance(app.state.resolver, YtDlpResolver):
+                    if error.code != "no_audio_track" or not isinstance(resolver, YtDlpResolver):
                         raise
-                    source.unlink(missing_ok=True)
-                    output.unlink(missing_ok=True)
-                    await asyncio.wait_for(app.state.resolver.retrieve(
-                        job, source, format_selector="best[ext=mp4][protocol=https]/best*[ext=mp4][protocol=https]"
-                    ), 30)
-                    job.state = "Processing"
-                    job.duration = await extract_audio(source, output)
+                    tried_formats = set()
+                    for _ in range(2):
+                        if selected_format and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", selected_format):
+                            tried_formats.add(selected_format)
+                        filters = "[ext=mp4][protocol=https]" + "".join(
+                            f"[format_id!={value}]" for value in sorted(tried_formats)
+                        )
+                        source.unlink(missing_ok=True)
+                        output.unlink(missing_ok=True)
+                        try:
+                            selected_format = await asyncio.wait_for(resolver.retrieve(
+                                job, source, format_selector=f"best{filters}/best*[vcodec!=none]{filters}"
+                            ), 18)
+                        except ImportErrorDetail as alternate_error:
+                            if alternate_error.code == "media_unavailable":
+                                raise error from alternate_error
+                            raise
+                        job.state = "Processing"
+                        try:
+                            job.duration = await extract_audio(source, output)
+                            break
+                        except ImportErrorDetail as alternate_error:
+                            if alternate_error.code != "no_audio_track":
+                                raise
+                    else:
+                        raise
                 job.size = output.stat().st_size
                 job.state = "Completed"
         except (TimeoutError, httpx.TransportError):
