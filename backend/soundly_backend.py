@@ -111,7 +111,7 @@ class YtDlpResolver:
         self.allow_all = "*" in configured
         self.allowed = set(filter(CODE.fullmatch, configured))
 
-    async def retrieve(self, job, source):
+    async def retrieve(self, job, source, *, format_selector="bestaudio/best"):
         if not self.allow_all and job.reel_id not in self.allowed:
             raise ImportErrorDetail("reel_not_authorized", "This Reel has not been approved for this server.", 403)
         job.state = "Downloading"
@@ -137,10 +137,7 @@ class YtDlpResolver:
                             "--max-filesize", str(MAX_BYTES), "--match-filter", "!is_live & !has_drm",
                             "--print", "title:%(title)s", "--print", "creator:%(uploader)s",
                             "--print", "track:%(track)s", "--print", "artist:%(artist)s",
-                            # Soundly only needs the audio. Prefer a native audio-only
-                            # rendition when Instagram exposes one; otherwise use its
-                            # best muxed rendition (which can then be transcoded).
-                            "-f", "bestaudio/best",
+                            "-f", format_selector,
                             "-o", str(output_base.resolve()) + ".%(ext)s", "--",
                             f"https://www.instagram.com/{route}/{job.reel_id}/",
                             stdout=metadata_file, stderr=log_file,
@@ -384,7 +381,18 @@ def create_app(resolver=None, token=None, spool=None, public_imports=None):
                 job.state = "Resolving"
                 await asyncio.wait_for(app.state.resolver.retrieve(job, source), 60)
                 job.state = "Processing"
-                job.duration = await extract_audio(source, output)
+                try:
+                    job.duration = await extract_audio(source, output)
+                except ImportErrorDetail as error:
+                    if error.code != "no_audio_track" or not isinstance(app.state.resolver, YtDlpResolver):
+                        raise
+                    source.unlink(missing_ok=True)
+                    output.unlink(missing_ok=True)
+                    await asyncio.wait_for(app.state.resolver.retrieve(
+                        job, source, format_selector="best[ext=mp4][protocol=https]/best*[ext=mp4][protocol=https]"
+                    ), 30)
+                    job.state = "Processing"
+                    job.duration = await extract_audio(source, output)
                 job.size = output.stat().st_size
                 job.state = "Completed"
         except (TimeoutError, httpx.TransportError):
@@ -468,7 +476,9 @@ def create_app(resolver=None, token=None, spool=None, public_imports=None):
         reel_key = (public, route, code)
         if reel_key in by_reel:
             existing = jobs[by_reel[reel_key]]
-            if existing.state != "Failed" or not existing.error["retryable"]:
+            if existing.state != "Failed" or (
+                not existing.error["retryable"] and existing.error["code"] != "no_audio_track"
+            ):
                 return {"jobId": existing.id}
         if public:
             client = request.client.host if request.client else ""
