@@ -1,10 +1,13 @@
-# Soundly privacy policy
+# Verya privacy policy
 
-Soundly extracts audio locally from media you share or select. It stores the resulting clips and library metadata on your device. When Reel metadata does not provide a useful name, Soundly may use on-device speech recognition on a short opening sample to suggest a library name. The audio sample remains on your device for this step. Soundly uses the network for configured Reel imports. Local file processing works offline. Source links are stored as text when associated with saved media.
+Verya processes audio and video files you select or share on your device. It stores the resulting clips and library details, such as names, tags, favourites and source links, in its private app storage. Verya has no sign-in, advertising or analytics.
 
-You choose whether to share a saved clip. The destination app handles recipient selection and delivery. Only import and share audio you have permission to use.
+When you share a public Instagram Reel link to Verya, the app sends its permalink to Verya’s service hosted on Render. The service requests the public media through its configured resolver, extracts the audio, and returns the clip to your device. Finished jobs and temporary audio normally expire after 30 minutes. The service temporarily uses the connecting IP address for import limits. Local file imports are processed on your device.
 
+When you share a clip, Android grants the selected app access to that clip. The receiving app handles recipient selection and delivery under its own privacy policy. If you export a backup, Verya writes a ZIP with clips, source links and library metadata to the location you choose.
 
-When you configure automatic Reel import, Soundly sends the shared Reel link to your configured server. The server passes approved Reel links to its configured provider and temporarily stores the resulting audio.
+You can delete individual clips in Verya or remove local app data through Android settings or by uninstalling. Copies you export or share remain in the location or app that received them until you remove them there.
 
-If you enable the floating panel, Android Usage Access lets Soundly check which app is in front. It compares app identifiers locally against your selected apps and reads no conversation content.
+You can choose to enable the floating soundboard. It uses Android’s display-over-other-apps permission to show the bubble and Usage Access to check the foreground app. Verya compares app identifiers on your device against the apps you select. It does not read messages or screen contents. You can stop the soundboard in Verya or from its notification and revoke the permissions in Android settings.
+
+Only import or share media you have permission to use.

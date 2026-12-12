@@ -22,6 +22,32 @@ class FailedDownload:
 
 
 class BackendTests(unittest.TestCase):
+    def test_public_import_is_opt_in_and_cannot_read_private_jobs(self):
+        public = "/api/v1/public/imports"
+        with tempfile.TemporaryDirectory() as spool, TestClient(
+            create_app(FixtureResolver(), TOKEN, spool, public_imports=False)
+        ) as client:
+            self.assertEqual(client.post(public, json={"url": REEL}).status_code, 503)
+        with tempfile.TemporaryDirectory() as spool, TestClient(
+            create_app(FixtureResolver(), TOKEN, spool, public_imports=True)
+        ) as client:
+            private_id = client.post(IMPORTS, headers=AUTH, json={"url": REEL}).json()["jobId"]
+            result = client.post(public, json={"url": REEL})
+            self.assertEqual(result.status_code, 202)
+            public_id = result.json()["jobId"]
+            self.assertNotEqual(private_id, public_id)
+            self.assertEqual(client.get(f"{public}/{private_id}").status_code, 404)
+            self.assertEqual(client.get(f"{public}/{private_id}/media").status_code, 404)
+            self.assertEqual(client.get(f"{IMPORTS}/{public_id}", headers=AUTH).status_code, 404)
+            for _ in range(100):
+                job = client.get(f"{public}/{public_id}").json()
+                if job["state"] in {"Completed", "Failed"}:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(job["state"], "Completed", job)
+            self.assertEqual(job["downloadUrl"], f"{public}/{public_id}/media")
+            self.assertEqual(client.get(job["downloadUrl"]).headers["Content-Type"], "audio/mp4")
+
     def test_import_request_limits_and_error_redaction(self):
         with tempfile.TemporaryDirectory() as spool, TestClient(create_app(FixtureResolver(), TOKEN, spool)) as client:
             headers = {**AUTH, "Content-Type": "application/json"}

@@ -184,7 +184,7 @@ class YtDlpResolver:
                 if "there is no video in this post" in last_detail.lower():
                     raise ImportErrorDetail(
                         "video_unavailable",
-                        "Instagram did not expose a video stream for this post, so Soundly has no audio stream to extract.",
+                        "Instagram did not expose a video stream for this post, so Verya has no audio stream to extract.",
                     )
                 raise ImportErrorDetail("media_unavailable", "Instagram did not provide a supported public audio stream.")
         finally:
@@ -337,26 +337,36 @@ async def read_import_body(request: Request) -> ImportBody:
         raise ImportErrorDetail("invalid_request", "Provide a JSON object with a Reel URL.") from None
 
 
-def create_app(resolver=None, token=None, spool=None):
+def create_app(resolver=None, token=None, spool=None, public_imports=None):
+    if public_imports is None:
+        public_imports = os.getenv("VERYA_PUBLIC_IMPORTS") == "1"
     token = token or os.getenv("SOUNDLY_TOKEN", "")
     spool = Path(spool or os.getenv("SOUNDLY_SPOOL", str(ROOT / ".spool")))
     jobs = {}
+    public_jobs = set()
     by_reel = {}
     requests = deque()
+    public_submissions = deque()
     workers = set()
     slots = asyncio.Semaphore(2)
 
     def authenticate(authorization: str = Header(default="")):
         if len(token) < 32 or not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
-            raise ImportErrorDetail("unauthorized", "Configure the Soundly server access token.", 401)
+            raise ImportErrorDetail("unauthorized", "Configure the Verya server access token.", 401)
+
+    def allow_public():
+        if not public_imports:
+            raise ImportErrorDetail("public_import_unavailable", "Public Reel imports are unavailable.", 503, True)
 
     def expire():
         now = time.time()
         for job in list(jobs.values()):
             if job.finished_at and job.finished_at + TTL < now:
                 jobs.pop(job.id)
-                if by_reel.get(job.reel_id) == job.id:
-                    by_reel.pop(job.reel_id)
+                reel_key = (job.id in public_jobs, job.route, job.reel_id)
+                public_jobs.discard(job.id)
+                if by_reel.get(reel_key) == job.id:
+                    by_reel.pop(reel_key)
                 (spool / (job.id + ".m4a")).unlink(missing_ok=True)
 
     async def process(job):
@@ -433,7 +443,9 @@ def create_app(resolver=None, token=None, spool=None):
         return Response(status_code=200)
 
     @app.post("/api/v1/imports", status_code=202, dependencies=[Depends(authenticate)])
+    @app.post("/api/v1/public/imports", status_code=202, dependencies=[Depends(allow_public)])
     async def submit(request: Request):
+        public = request.scope["route"].path.startswith("/api/v1/public/")
         body = await read_import_body(request)
         route, code = reel_parts(body.url) or (None, None)
         if route is None:
@@ -446,40 +458,54 @@ def create_app(resolver=None, token=None, spool=None):
             raise ImportErrorDetail("rate_limit", "Too many imports. Try again shortly.", 429, True)
         if sum(now - submitted < 3600 for submitted in requests) >= MAX_IMPORTS_PER_HOUR:
             raise ImportErrorDetail("rate_limit", "The server has reached its hourly import limit.", 429, True)
-        if code in by_reel:
-            existing = jobs[by_reel[code]]
+        reel_key = (public, route, code)
+        if reel_key in by_reel:
+            existing = jobs[by_reel[reel_key]]
             if existing.state != "Failed" or not existing.error["retryable"]:
                 return {"jobId": existing.id}
+        if public:
+            client = request.client.host if request.client else ""
+            while public_submissions and now - public_submissions[0][0] >= 3600:
+                public_submissions.popleft()
+            if sum(host == client for _, host in public_submissions) >= 3:
+                raise ImportErrorDetail("rate_limit", "You have reached the hourly Reel import limit. Try again later.", 429, True)
         if len(workers) >= 8 or len(jobs) >= 100:
             raise ImportErrorDetail("capacity", "The import queue is full. Try again shortly.", 503, True)
         job = Job(uuid4().hex, code, route)
         requests.append(now)
         jobs[job.id] = job
-        by_reel[code] = job.id
+        if public:
+            public_submissions.append((now, client))
+            public_jobs.add(job.id)
+        by_reel[reel_key] = job.id
         task = asyncio.create_task(process(job))
         workers.add(task)
         task.add_done_callback(workers.discard)
         return {"jobId": job.id}
 
-    def get_job(job_id):
+    def get_job(job_id, public):
         expire()
-        if job_id not in jobs:
+        if job_id not in jobs or (job_id in public_jobs) != public:
             raise ImportErrorDetail("unknown_job", "This import expired. Retry the Reel.", 404, True)
         return jobs[job_id]
 
     @app.get("/api/v1/imports/{job_id}", dependencies=[Depends(authenticate)])
-    async def status(job_id: str, response: Response):
+    @app.get("/api/v1/public/imports/{job_id}", dependencies=[Depends(allow_public)])
+    async def status(job_id: str, request: Request, response: Response):
         response.headers["Cache-Control"] = "no-store"
-        job = get_job(job_id)
+        public = request.scope["route"].path.startswith("/api/v1/public/")
+        job = get_job(job_id, public)
+        prefix = "/api/v1/public/imports" if public else "/api/v1/imports"
         completed = job.state == "Completed"
         return {"jobId": job.id, "state": job.state, "reelId": job.reel_id, "creator": job.creator,
                 "caption": job.caption, "audioTitle": job.audio_title, "artist": job.artist, "duration": job.duration,
                 "fileSize": job.size, "mimeType": "audio/mp4" if completed else None,
-                "downloadUrl": f"/api/v1/imports/{job.id}/media" if completed else None, "error": job.error}
+                "downloadUrl": f"{prefix}/{job.id}/media" if completed else None, "error": job.error}
 
     @app.get("/api/v1/imports/{job_id}/media", dependencies=[Depends(authenticate)])
-    async def download(job_id: str):
-        job = get_job(job_id)
+    @app.get("/api/v1/public/imports/{job_id}/media", dependencies=[Depends(allow_public)])
+    async def download(job_id: str, request: Request):
+        job = get_job(job_id, request.scope["route"].path.startswith("/api/v1/public/"))
         if job.state != "Completed":
             raise ImportErrorDetail("not_ready", "The audio is not ready.", 409)
         return FileResponse(spool / (job.id + ".m4a"), media_type="audio/mp4",

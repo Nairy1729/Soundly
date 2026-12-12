@@ -37,7 +37,7 @@ fun shareAudio(activity: Context, file: File, mime: String, target: String?) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = mime
         putExtra(Intent.EXTRA_STREAM, uri)
-        clipData = ClipData.newUri(activity.contentResolver, "Soundly audio", uri)
+        clipData = ClipData.newUri(activity.contentResolver, "Verya audio", uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (activity !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }

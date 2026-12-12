@@ -12,7 +12,7 @@ import java.io.File
 class EditingPackTest {
     @Test fun realAudioCanBeCopiedReplacedRestoredAndSharedAcrossPacks() = runBlocking {
         val instrument = InstrumentationRegistry.getInstrumentation()
-        val app = instrument.targetContext.applicationContext as Soundly
+        val app = instrument.targetContext.applicationContext as Verya
         val library = app.repository
         val source = File.createTempFile("pack-fixture-", ".mp4", library.work)
         val first = StickerPack(name = "Fixture first")

@@ -39,7 +39,7 @@ private fun canReadForeground(context: Context): Boolean =
 
 @Composable
 internal fun FloatingSettings(activity: ComponentActivity) {
-    val prefs = (activity.application as Soundly).preferences
+    val prefs = (activity.application as Verya).preferences
     var size by remember { mutableFloatStateOf(prefs.getInt("bubble_size", 54).toFloat()) }
     var opacity by remember { mutableFloatStateOf(prefs.getFloat("bubble_opacity", 1f)) }
     var left by remember { mutableStateOf(prefs.getBoolean("bubble_left", false)) }
@@ -96,7 +96,7 @@ internal fun FloatingSettings(activity: ComponentActivity) {
             picker = true
         } else {
             runCatching { activity.startForegroundService(Intent(activity, FloatingPanel::class.java)) }.onFailure {
-                Toast.makeText(activity, "Open Soundly and try again.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "Open Verya and try again.", Toast.LENGTH_SHORT).show()
             }
         }
     }) { Text("Enable floating panel") }
@@ -120,7 +120,7 @@ class SoundboardTile : TileService() {
 
 class FloatingPanel : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val app get() = application as Soundly
+    private val app get() = application as Verya
     private val prefs get() = app.preferences
     private val window by lazy { getSystemService(WindowManager::class.java) }
     private var bubble: View? = null
@@ -138,7 +138,6 @@ class FloatingPanel : Service() {
     private var resumedClass: String? = null
     private val previewTiles = mutableMapOf<String, TilePreview>()
     private data class TilePreview(val waveform: OverlayWave, val status: TextView, val duration: Long)
-    private val purple = Color.rgb(200, 177, 255)
     private val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in setOf("bubble_size", "bubble_opacity", "bubble_left") && panel == null && bubble != null) {
             detach(bubble)
@@ -155,11 +154,11 @@ class FloatingPanel : Service() {
             return START_NOT_STICKY
         }
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("floating_soundly", "Floating Soundly", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel("floating_soundly", getString(R.string.floating_panel), NotificationManager.IMPORTANCE_LOW))
         val disable = PendingIntent.getService(this, 0, Intent(this, FloatingPanel::class.java).setAction("stop"),
             PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, "floating_soundly")
-            .setSmallIcon(R.drawable.wave).setContentTitle("Floating Soundly").setOngoing(true)
+            .setSmallIcon(R.drawable.wave).setContentTitle(getString(R.string.floating_panel)).setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Disable", disable).build()).build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(807, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(807, notification)
@@ -266,12 +265,12 @@ class FloatingPanel : Service() {
             y = (maxY * prefs.getFloat("bubble_y", .62f)).toInt().coerceIn(0, maxY)
         }
         val view = ImageView(this).apply {
-            contentDescription = "Open Soundly soundboard"
+            contentDescription = getString(R.string.open_soundboard)
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(
-                Color.rgb(164, 118, 255), Color.rgb(103, 59, 207), Color.rgb(57, 31, 128)
+                Color.rgb(29, 132, 120), Color.rgb(14, 98, 89), Color.rgb(8, 60, 58)
             )).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(1).coerceAtLeast(1), Color.argb(150, 233, 220, 255))
+                setStroke(dp(1).coerceAtLeast(1), Color.argb(150, 180, 246, 230))
             }
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setImageResource(R.drawable.wave)
@@ -324,7 +323,7 @@ class FloatingPanel : Service() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(6), dp(16), dp(12))
-            background = glass(30, intArrayOf(0xF5291E3B.toInt(), 0xFC171421.toInt(), 0xFC13121A.toInt()), 0x605E4876)
+            background = glass(30, intArrayOf(0xF51C3534.toInt(), 0xFC142324.toInt(), 0xFC0C1718.toInt()), 0x60618C86)
             isFocusableInTouchMode = true
         }
         root.addView(dragHeader(root))
@@ -333,10 +332,10 @@ class FloatingPanel : Service() {
             contentDescription = "Search your sounds"
             textSize = 15f
             setTextColor(Color.WHITE)
-            setHintTextColor(0xFFC0B7CC.toInt())
+            setHintTextColor(0xFFB6CECA.toInt())
             setSingleLine(true)
             setText(query)
-            background = glass(16, intArrayOf(0x44A78BCD, 0x228976A5), 0x52756091)
+            background = glass(16, intArrayOf(0x44659D95, 0x225B8984), 0x52668C87)
             setPadding(dp(15), 0, dp(15), 0)
             doAfterTextChanged { query = it.toString(); renderGrid() }
         }
@@ -344,7 +343,7 @@ class FloatingPanel : Service() {
         root.addView(TextView(this).apply {
             text = "Tap to preview  ·  Double-tap to share"
             textSize = 12f
-            setTextColor(0xFFC2B8CE.toInt())
+            setTextColor(0xFFBDD0CD.toInt())
             setPadding(dp(4), 0, dp(4), dp(7))
         })
         tabs = LinearLayout(this)
@@ -384,14 +383,14 @@ class FloatingPanel : Service() {
             contentDescription = "Collapse soundboard"
             setOnClickListener { collapse(animated = true) }
             addView(View(this@FloatingPanel).apply {
-                background = rounded(Color.rgb(138, 116, 178), 4)
+                background = rounded(Color.rgb(107, 155, 149), 4)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
                 topMargin = dp(7)
                 bottomMargin = dp(7)
             })
             addView(TextView(this@FloatingPanel).apply {
-                text = "Soundly"
+                text = getString(R.string.app_name)
                 textSize = 23f
                 letterSpacing = -.035f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -445,10 +444,10 @@ class FloatingPanel : Service() {
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 gravity = Gravity.CENTER
                 isSelected = selected
-                setTextColor(if (selected) 0xFF251838.toInt() else 0xFFE4D9F0.toInt())
+                setTextColor(if (selected) 0xFF092923.toInt() else 0xFFD8EBE7.toInt())
                 setPadding(dp(15), 0, dp(15), 0)
-                background = if (selected) glass(20, intArrayOf(0xFFE5CCFF.toInt(), 0xFFB894F3.toInt()), 0x55FFFFFF)
-                    else glass(20, intArrayOf(0x334C3A63, 0x223E3253), 0x4C8673A0)
+                background = if (selected) glass(20, intArrayOf(0xFFAEF3E2.toInt(), 0xFF78E2CD.toInt()), 0x55FFFFFF)
+                    else glass(20, intArrayOf(0x33345F5A, 0x22274745), 0x4C77A29B)
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     filter = key
@@ -495,12 +494,12 @@ class FloatingPanel : Service() {
     }
 
     private fun clipTile(sound: Sound): LinearLayout {
-        val accents = intArrayOf(0xFFCCAAFF.toInt(), 0xFF98DDEB.toInt(), 0xFFF2ADD5.toInt(), 0xFFBBD1FF.toInt())
+        val accents = intArrayOf(0xFF78E2CD.toInt(), 0xFF9BD5F1.toInt(), 0xFFF4BE8E.toInt(), 0xFFD5DC9C.toInt())
         val accent = accents[(sound.id.hashCode() and Int.MAX_VALUE) % accents.size]
         val tile = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(11), dp(8), dp(11), dp(8))
-            background = glass(19, intArrayOf((accent and 0x00FFFFFF) or 0x36000000, 0xEE211B2C.toInt()), 0x597B6495)
+            background = glass(19, intArrayOf((accent and 0x00FFFFFF) or 0x36000000, 0xEE192D2E.toInt()), 0x59678F8B)
             foreground = android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x35FFFFFF), null, rounded(Color.WHITE, 19)
             )
@@ -512,7 +511,7 @@ class FloatingPanel : Service() {
             text = sound.emoji
             textSize = 17f
             gravity = Gravity.CENTER
-            background = rounded(0x354D3A67, 10)
+            background = rounded(0x3536615C, 10)
         }, LinearLayout.LayoutParams(dp(31), dp(31)))
         val state = app.player.state.value
         val position = app.player.position.value
@@ -531,7 +530,7 @@ class FloatingPanel : Service() {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(0xFFFAF7FF.toInt())
+            setTextColor(0xFFE8F4F1.toInt())
             gravity = Gravity.CENTER_VERTICAL
         }, LinearLayout.LayoutParams(-1, 0, 1f))
         val wave = OverlayWave(this, sound.levels(), accent)

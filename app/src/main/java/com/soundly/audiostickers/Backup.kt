@@ -9,7 +9,7 @@ import java.util.zip.*
 const val backupVersion = 1
 fun validBackupVersion(version: Int) = version == backupVersion
 
-class Backup(private val app: Soundly) {
+class Backup(private val app: Verya) {
     private val lib get() = app.repository
     suspend fun export(uri: Uri) = withContext(Dispatchers.IO) {
         val sounds = lib.dao.all()

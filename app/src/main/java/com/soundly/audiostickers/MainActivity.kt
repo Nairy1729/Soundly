@@ -21,19 +21,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.io.File
 import kotlin.math.*
 
 class ImportNotificationActivity : MainActivity()
 
 open class MainActivity : ComponentActivity() {
-    private val app get() = application as Soundly
+    private val app get() = application as Verya
     private val lib get() = app.repository
     private val prefs get() = app.preferences
     private var page by mutableStateOf("Home")
@@ -51,6 +54,7 @@ open class MainActivity : ComponentActivity() {
     
     private var job: Job? = null
     private val queue = ArrayDeque<Pair<Uri, String?>>()
+    private val maxQueuedImports = 20
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { queue.add(uri to source); next() }
@@ -84,17 +88,7 @@ open class MainActivity : ComponentActivity() {
                     isAppearanceLightNavigationBars = !dark
                 }
             }
-            val scheme = if (dark) darkColorScheme(
-                primary = Color(0xFFD3B8FF), onPrimary = Color(0xFF30194C), primaryContainer = Color(0xFF493362),
-                onPrimaryContainer = Color(0xFFF0DCFF), secondary = Color(0xFFABCBE9), background = Color(0xFF100E17),
-                surface = Color(0xFF1A1625), surfaceContainer = Color(0xFF20192D), surfaceContainerHigh = Color(0xFF2A223A),
-                surfaceVariant = Color(0xFF30263E), onSurface = Color(0xFFF9F3FF),
-                onSurfaceVariant = Color(0xFFC7BBD5), outline = Color(0xFF796A8D), outlineVariant = Color(0xFF41354F)
-            ) else lightColorScheme(
-                primary = Color(0xFF654493), background = Color(0xFFF9F5FE), surface = Color(0xFFFFFBFF),
-                surfaceVariant = Color(0xFFEEE5FA), onSurfaceVariant = Color(0xFF50455D), outlineVariant = Color(0xFFDED3EE)
-            )
-            MaterialTheme(colorScheme = scheme) {
+            MaterialTheme(colorScheme = if (dark) VeryaDarkColors else VeryaLightColors) {
                 Content()
             }
         }
@@ -125,27 +119,29 @@ open class MainActivity : ComponentActivity() {
                 val payload = runCatching { incoming(intent) }.getOrElse { Incoming(null, emptyList(), true) }
                 lastShare = "${intent.action?.substringAfterLast('.')} · text ${payload.link != null} · media ${payload.media.isNotEmpty()}"
                 if (payload.invalid) message = "Some shared content was invalid. Select the file again."
-                if (payload.media.isNotEmpty()) queue.addAll(payload.media.map { it to payload.link })
+                if (payload.media.isNotEmpty()) {
+                    val available = maxQueuedImports - queue.size
+                    queue.addAll(payload.media.take(available).map { it to payload.link })
+                    if (payload.media.size > available) message = "The import queue is full. Share the remaining files after it clears."
+                }
                 else payload.link?.let { url ->
                     val reel = canonicalReel(url)
                     if (reel != null) startReel(reel)
                     else message = if (runCatching { sourceName(url) }.getOrNull() == "Instagram") {
-                        "Couldn't recognize that Reel link. Open the Reel itself and share it to Soundly again."
+                        "Couldn't recognize that Reel link. Open the Reel itself and share it to Verya again."
                     } else {
-                        "Soundly can import Instagram Reel links or video files."
+                        "Verya can import Instagram Reel links or video files."
                     }
                 }
             }
         }
     }
     private fun startReel(url: String) {
-        if (!validBackend(prefs.getString("backend", "").orEmpty()) ||
-            prefs.getString("backend_token", "").orEmpty().length < 32) {
-            page = "Diagnostics"
-            message = "Configure the Soundly import server first."
+        queueReel(this, url)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             return
         }
-        queueReel(this, url)
         android.widget.Toast.makeText(this, "Adding audio to your library...", android.widget.Toast.LENGTH_SHORT).show()
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) finish()
     }
@@ -167,7 +163,7 @@ open class MainActivity : ComponentActivity() {
             val imported = lib.import(uri, url)
             try {
                 val saved = lib.save(imported.pcm, Edit(0, imported.pcm.duration), imported.details,
-                    128000, { progress = it }, imported.source)
+                    prefs.getInt("quality", 128).coerceIn(64, 192) * 1000, { progress = it }, imported.source)
                 link = null
                 page = "Library"
                 message = "Saved ${saved.name}"
@@ -214,8 +210,10 @@ open class MainActivity : ComponentActivity() {
     }
 
     @Composable private fun Content() {
-        val sounds by lib.dao.watch().collectAsState(emptyList())
-        val categories by lib.dao.categories().collectAsState(emptyList())
+        val libraryFlow = remember { lib.dao.watch() }
+        val categoryFlow = remember { lib.dao.categories() }
+        val sounds by libraryFlow.collectAsState(emptyList())
+        val categories by categoryFlow.collectAsState(emptyList())
         val snackbar = remember { SnackbarHostState() }
         val main = listOf("Home", "Library", "Packs", "Settings")
         LaunchedEffect(message) { if (message.isNotEmpty()) { snackbar.showSnackbar(message); message = "" } }
@@ -243,14 +241,14 @@ open class MainActivity : ComponentActivity() {
                         Icon(painterResource(R.drawable.wave), null, Modifier.size(44.dp).padding(9.dp),
                             tint = colors.onPrimaryContainer)
                     }
-                    Text(if (page == "Home") "Soundly" else page, Modifier.weight(1f),
+                    Text(if (page == "Home") stringResource(R.string.app_name) else page, Modifier.weight(1f),
                         style = MaterialTheme.typography.headlineMedium.copy(letterSpacing = (-1).sp),
                         fontWeight = FontWeight.ExtraBold)
                 }
                 val names = categories.map { it.name }.ifEmpty { listOf("Custom") }
                 if (!ready) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(painterResource(R.drawable.wave), "Soundly", Modifier.size(100.dp))
+                        Icon(painterResource(R.drawable.wave), stringResource(R.string.app_name), Modifier.size(100.dp))
                         Text("Say it with sound.")
                         CircularProgressIndicator(Modifier.padding(20.dp))
                     }
@@ -266,7 +264,7 @@ open class MainActivity : ComponentActivity() {
         }
         link?.let { url ->
             AlertDialog({ link = null }, title = { Text(if (sourceName(url) == "Instagram") "Instagram shared a link" else "A link was shared") },
-                text = { Text("If the Reel has a Download option, save the video in Instagram and select it here. Soundly will save its audio automatically.") },
+                text = { Text("If the Reel has a Download option, save the video in Instagram and select it here. Verya will save its audio automatically.") },
                 confirmButton = { Button({ link = null; source = url; picker.launch(arrayOf("video/*")) }) {
                     Text("Choose video")
                 } }, dismissButton = { TextButton({ link = null }) { Text("Close") } })
@@ -288,25 +286,40 @@ open class MainActivity : ComponentActivity() {
         var remove by remember { mutableStateOf<List<Sound>?>(null) }
         var move by remember { mutableStateOf<List<Sound>?>(null) }
         var rename by remember { mutableStateOf<Sound?>(null) }
-        val filtered = remember(sounds, page, query, category, sort) {
-            val list = sounds.filter {
-                matchesSound(query, it.name, it.emoji, it.category, it.tags) &&
-                    (category == "All categories" || category == it.category) && when (page) {
-                        "Favourites" -> it.favourite
-                        "Recently played" -> it.played > 0
-                        "Recently shared" -> it.shared > 0
-                        "Soundboard" -> it.file != null && (it.favourite || it.shared > 0 || query.isNotBlank())
-                        else -> true
-                    }
+        val currentPage = page
+        val searchText = query
+        val selectedCategory = category
+        val selectedSort = sort
+        val filtered by produceState(emptyList<Sound>(), sounds, currentPage, searchText, selectedCategory, selectedSort) {
+            value = withContext(Dispatchers.Default) {
+                val list = sounds.filter {
+                    ensureActive()
+                    matchesSound(searchText, it.name, it.emoji, it.category, it.tags) &&
+                        (selectedCategory == "All categories" || selectedCategory == it.category) && when (currentPage) {
+                            "Favourites" -> it.favourite
+                            "Recently played" -> it.played > 0
+                            "Recently shared" -> it.shared > 0
+                            "Soundboard" -> it.file != null && (it.favourite || it.shared > 0 || searchText.isNotBlank())
+                            else -> true
+                        }
+                }
+                when {
+                    currentPage == "Recently played" || selectedSort == "Last played" -> list.sortedByDescending { it.played }
+                    currentPage == "Recently shared" -> list.sortedByDescending { it.shared }
+                    currentPage == "Soundboard" -> list.sortedWith(compareByDescending<Sound> { it.favourite }.thenByDescending { it.shared })
+                    selectedSort == "Name" -> list.sortedBy { it.name.lowercase() }
+                    selectedSort == "Shortest" -> list.sortedBy { it.duration }
+                    else -> list
+                }
             }
-            when {
-                page == "Recently played" || sort == "Last played" -> list.sortedByDescending { it.played }
-                page == "Recently shared" -> list.sortedByDescending { it.shared }
-                page == "Soundboard" -> list.sortedWith(compareByDescending<Sound> { it.favourite }.thenByDescending { it.shared })
-                sort == "Name" -> list.sortedBy { it.name.lowercase() }
-                sort == "Shortest" -> list.sortedBy { it.duration }
-                else -> list
-            }
+        }
+        val rows = remember(filtered, grid) { filtered.chunked(if (grid) 2 else 1) }
+        val recentSections = remember(sounds) {
+            listOf(
+                "Favourites" to sounds.asSequence().filter { it.favourite }.take(3).toList(),
+                "Recently used" to sounds.filter { it.played > 0 || it.shared > 0 }
+                    .sortedByDescending { max(it.played, it.shared) }.take(3)
+            )
         }
         val colors = MaterialTheme.colorScheme
         if (page != "Home") OutlinedTextField(query, { query = it }, placeholder = { Text("Search your sounds") },
@@ -327,11 +340,11 @@ open class MainActivity : ComponentActivity() {
                                 tint = colors.primary.copy(alpha = .21f))
                             Column(Modifier.fillMaxWidth(.82f).padding(horizontal = 21.dp, vertical = 20.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Save audio\nfrom a Reel", style = MaterialTheme.typography.headlineMedium
+                                Text("Make a sound clip", style = MaterialTheme.typography.headlineMedium
                                     .copy(letterSpacing = (-.8).sp), fontWeight = FontWeight.ExtraBold)
-                                Text("Share a Reel to Soundly or import a video.", color = colors.onSurfaceVariant,
+                                Text("Share an Instagram Reel to Verya or choose an audio or video file.", color = colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium)
-                                Button({ picker.launch(arrayOf("video/*")) }) { Text("Choose video") }
+                                Button({ picker.launch(arrayOf("video/*", "audio/*")) }) { Text("Choose a file") }
                             }
                         }
                     }
@@ -348,11 +361,7 @@ open class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (query.isBlank()) for ((name, items) in listOf(
-                    "Favourites" to sounds.filter { it.favourite }.take(3),
-                    "Recently used" to sounds.filter { it.played > 0 || it.shared > 0 }
-                        .sortedByDescending { max(it.played, it.shared) }.take(3)
-                )) if (items.isNotEmpty()) item {
+                if (query.isBlank()) for ((name, items) in recentSections) if (items.isNotEmpty()) item {
                     Text(name, style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         items.forEach { sound -> AssistChip({ play(sound) }, { Text("${sound.emoji} ${sound.name}") }) }
@@ -390,7 +399,7 @@ open class MainActivity : ComponentActivity() {
             if (filtered.isEmpty()) item {
                 Text(if (page == "Soundboard") "Favourite or share a sound to keep it here." else "No sounds match this view.")
             }
-            items(filtered.chunked(if (grid) 2 else 1), key = { it.first().id }) { row ->
+            items(rows, key = { it.first().id }) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     row.forEach { sound ->
                         SoundCard(sound, Modifier.weight(1f), grid, selection?.contains(sound.id),
@@ -449,7 +458,10 @@ open class MainActivity : ComponentActivity() {
     @Composable private fun SoundCard(sound: Sound, modifier: Modifier, compact: Boolean,
                                        selected: Boolean?, select: () -> Unit, action: (String) -> Unit) {
         var expanded by remember { mutableStateOf(false) }
-        val player by app.player.state.collectAsState()
+        val playback = remember(sound.id) {
+            app.player.state.map { if (it.id == sound.id) it else Playing() }.distinctUntilChanged()
+        }
+        val player by playback.collectAsState(Playing())
         val active = player.id == sound.id
         var position by remember(sound.id) { mutableLongStateOf(0L) }
         LaunchedEffect(active) {
@@ -458,7 +470,9 @@ open class MainActivity : ComponentActivity() {
         }
         val hasAudio = sound.file != null
         var hasOriginal by remember(sound.file) { mutableStateOf(false) }
-        LaunchedEffect(sound.file) { hasOriginal = lib.dao.original(sound.id) != null }
+        LaunchedEffect(expanded, sound.id, sound.file) {
+            if (expanded && hasAudio) hasOriginal = lib.dao.original(sound.id) != null
+        }
         val levels = remember(sound.waveform) { sound.levels() }
         val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
         Card(modifier.combinedClickable(onClick = { if (selected != null) select() else if (hasAudio) play(sound) },
@@ -679,6 +693,10 @@ open class MainActivity : ComponentActivity() {
         var limit by remember(busy) { mutableIntStateOf(prefs.getInt("max", 60)) }
         var details by remember { mutableStateOf<String?>(null) }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { details = "How to use Verya" },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("How to use Verya") }
             Toggle("Dark theme", dark) { dark = it; prefs.edit().putBoolean("dark", it).apply() }
             Text("Audio quality")
             Choice("$quality kbps", listOf("64 kbps", "96 kbps", "128 kbps", "192 kbps")) {
@@ -693,25 +711,32 @@ open class MainActivity : ComponentActivity() {
                 limit = it.substringBefore(' ').toInt(); prefs.edit().putInt("max", limit).apply()
             }
             Text("Saved audio · ${bytes / 1024} KB")
-            OutlinedButton({ export.launch("Soundly-backup.zip") }) { Text("Export backup") }
+            OutlinedButton({ export.launch("Verya-backup.zip") }) { Text("Export backup") }
             OutlinedButton({ restore.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore backup") }
-            listOf("Privacy", "Open-source licenses", "About Soundly").forEach { name ->
+            listOf("Privacy", "Open-source licenses", "About Verya").forEach { name ->
                 TextButton({ details = name }) { Text(name) }
             }
             FloatingSettings(this@MainActivity)
-            TextButton({ page = "Diagnostics" }) { Text("Import settings") }
+            if (BuildConfig.DEBUG) TextButton({ page = "Diagnostics" }) { Text("Import settings") }
         }
         details?.let { title ->
             AlertDialog({ details = null }, title = { Text(title) }, text = { Text(when (title) {
-                "Privacy" -> "Soundly stores audio locally. When Reel details lack a useful track name, it can use on-device speech recognition on a short audio sample to suggest a library name. The sample stays on your device. You choose when and where to share saved clips or export a backup. Only use audio you have permission to import or share."
+                "How to use Verya" ->
+                    "1. In Home, tap Choose a file and select an audio or video file. Verya saves the audio in Library.\n\n" +
+                    "2. Tap Play to preview a clip. Open its menu to trim it with Edit Audio, or long-press it to add it to a pack.\n\n" +
+                    "3. Tap WhatsApp or choose Share to any app from the clip’s menu.\n\n" +
+                    "4. In Settings, choose Allowed apps, then tap Enable floating panel. Grant the requested permissions and tap Enable again when you return. Tap the floating bubble to open your soundboard."
+                "Privacy" -> "Verya processes files on your device and stores clips in its private library. You choose when to share a clip or export a backup. The optional floating soundboard uses Android Usage Access to show the bubble only in apps you select. Only use media you have permission to import or share."
                 "Open-source licenses" -> "AndroidX Activity, Compose, Core, Room, Media3, Kotlin and Coroutines use Apache License 2.0. Starter sounds are original synthesized effects."
-                else -> "Soundly 1.0.0\nSay it with sound."
+                else -> "Verya ${BuildConfig.VERSION_NAME}\nSay it with sound."
             }) }, confirmButton = { TextButton({ details = null }) { Text("Close") } })
         }
     }
 
     @Composable private fun Diagnostics() {
-        var base by remember { mutableStateOf(prefs.getString("backend", "").orEmpty()) }
+        var base by remember {
+            mutableStateOf(prefs.getString("backend", "https://soundly-reel-api.onrender.com").orEmpty())
+        }
         var token by remember { mutableStateOf(prefs.getString("backend_token", "").orEmpty()) }
         val encoder = remember { runCatching {
             android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any {
@@ -721,7 +746,7 @@ open class MainActivity : ComponentActivity() {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Reel import server", style = MaterialTheme.typography.titleLarge)
             OutlinedTextField(base, { base = it }, label = { Text("Backend URL") }, singleLine = true)
-            OutlinedTextField(token, { token = it }, label = { Text("Soundly server access token") }, singleLine = true,
+            OutlinedTextField(token, { token = it }, label = { Text("Verya server access token") }, singleLine = true,
                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
             Button({
                 val clean = base.trim()
@@ -735,7 +760,7 @@ open class MainActivity : ComponentActivity() {
             }) { Text("Save import settings") }
             Text("Android ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}")
             Text("Device · ${Build.MODEL}")
-            Text("Soundly · 1.0.0")
+            Text("Verya · ${BuildConfig.VERSION_NAME}")
             Text("AAC encoder · ${if (encoder) "Available" else "Unavailable"}")
             Text("Free storage · ${filesDir.usableSpace / 1048576} MB")
             Text("Share entry · $lastShare")

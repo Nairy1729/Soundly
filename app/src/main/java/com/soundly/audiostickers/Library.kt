@@ -99,7 +99,7 @@ abstract class SoundDb : RoomDatabase() { abstract fun dao(): SoundDao }
 
 data class Draft(val source: File, val pcm: Pcm, val levels: List<Float>, val details: Sound)
 
-class Soundly : Application() {
+class Verya : Application() {
     val repository by lazy { Library(this) }
     val player by lazy { Playback(this) }
     val preferences by lazy { getSharedPreferences("soundly", MODE_PRIVATE) }

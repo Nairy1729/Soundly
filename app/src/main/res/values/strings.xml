@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Verya</string>
+    <string name="soundboard">Soundboard</string>
+    <string name="soundboard_tile">Verya Soundboard</string>
+    <string name="floating_panel">Floating Verya</string>
+    <string name="open_soundboard">Open Verya soundboard</string>
+</resources>

@@ -20,8 +20,8 @@ class ReelPipelineTest {
         val args = InstrumentationRegistry.getArguments()
         val base = args.getString("fixtureBackend")
         val token = args.getString("fixtureToken")
-        assumeTrue("Requires the local Soundly fixture backend", base != null && token != null)
-        val app = instrument.targetContext.applicationContext as Soundly
+        assumeTrue("Requires the local Verya fixture backend", base != null && token != null)
+        val app = instrument.targetContext.applicationContext as Verya
         val library = app.repository
         val prefs = app.preferences
         val oldBase = prefs.getString("backend", null)

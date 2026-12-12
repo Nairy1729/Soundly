@@ -6,7 +6,7 @@ From this directory, run `setup.bat` to install the Python dependencies into a l
 
 The default provider is a synthetic fixture at `https://www.instagram.com/reel/SoundlyFixture/`. The fixture is local and this test sends no request to Instagram. In the emulator, set the debug app’s **Import settings** backend URL to `http://10.0.2.2:8787`. For a USB-connected phone, use `adb -s PHONE_SERIAL reverse tcp:8787 tcp:8787` and set the URL to `http://127.0.0.1:8787`. Set the **Soundly server access token** from your local `.env`. This token is distinct from any provider credential. Keep both out of chat, screenshots, and source control.
 
-For trusted LAN testing, terminate HTTPS at a local proxy with a certificate trusted by Android and forward privately to port 8787. The debug build allows HTTP only for the emulator host alias and USB loopback. Production builds require HTTPS. Keep one Soundly server process per spool and use a dedicated private Cobalt instance. Docker Compose builds Soundly with FFmpeg and publishes its service only to laptop loopback. Supply the generated `.env` before starting Compose.
+For trusted LAN testing, terminate HTTPS at a local proxy with a certificate trusted by Android and forward privately to port 8787. The debug build allows HTTP only for the emulator host alias and USB loopback. The customer build uses the Verya-hosted public Reel endpoint and has no server credential settings. Keep one Soundly server process per spool and use a dedicated private Cobalt instance. Docker Compose builds Soundly with FFmpeg and publishes its service only to laptop loopback. Supply the generated `.env` before starting Compose.
 
 ## Authorized Cobalt imports
 
@@ -29,3 +29,7 @@ For a deployment outside the laptop, run the containers behind an HTTPS reverse 
 
 Android’s ReelPipelineTest can be run with instrumentation arguments `fixtureBackend` and `fixtureToken` against the running fixture server.
 
+
+## Public Verya imports
+
+Set `VERYA_PUBLIC_IMPORTS=1` on the Render service to enable `/api/v1/public/imports` and its status and media routes. The existing authenticated routes continue to use the operator token. Public imports use the configured provider allowlist and share the server admission and concurrency limits. Each client IP can start up to three new public jobs per hour. Job IDs grant read access to their corresponding public jobs until expiry.

@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
+
+val releaseKeystore = providers.environmentVariable("VERYA_SIGNING_STORE")
+val releaseStorePassword = providers.environmentVariable("VERYA_SIGNING_STORE_PASSWORD")
+val releaseKeyAlias = providers.environmentVariable("VERYA_SIGNING_KEY_ALIAS")
+val releaseKeyPassword = providers.environmentVariable("VERYA_SIGNING_KEY_PASSWORD")
+
 android {
     namespace = "com.soundly.audiostickers"
     compileSdk = 37
@@ -10,12 +16,32 @@ android {
         applicationId = namespace
         minSdk = 29
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "1.3.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; buildConfig = true }
-    buildTypes { release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } }
+    val productionSigning = if (releaseKeystore.isPresent) {
+        signingConfigs.create("production") {
+            storeFile = file(releaseKeystore.get())
+            storePassword = releaseStorePassword.get()
+            keyAlias = releaseKeyAlias.get()
+            keyPassword = releaseKeyPassword.get()
+        }
+    } else null
+    buildTypes {
+        release {
+            signingConfig = productionSigning
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        create("review") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
+    }
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))

@@ -62,7 +62,7 @@ class MediaTest {
     }
 
     @Test fun importsVideoThroughContentUriAndRejectsDuplicateSave() = runBlocking {
-        val app = context.applicationContext as Soundly
+        val app = context.applicationContext as Verya
         val lib = app.repository
         val input = File(lib.audio, "${UUID.randomUUID()}.mp4")
         val assets = InstrumentationRegistry.getInstrumentation().context.assets

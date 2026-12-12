@@ -166,7 +166,7 @@ internal fun queueReel(context: Context, reel: String) {
 private class ReelFailure(val reason: String, val retryable: Boolean) : IOException()
 
 class ReelWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    private val app = context.applicationContext as Soundly
+    private val app = context.applicationContext as Verya
     private val library get() = app.repository
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val progressId get() = 0x20000000 + (id.hashCode() and 0x0FFFFFFF)
@@ -180,12 +180,14 @@ class ReelWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         try {
             val previous = library.dao.reel(reel)?.takeIf { library.file(it) != null }
             if (previous != null) {
-                resultNotification("Audio is already in Soundly.", previous.id, reel)
+                resultNotification("Audio is already in Verya.", previous.id, reel)
                 return@withContext Result.success()
             }
-            val base = app.preferences.getString("backend", "").orEmpty().trimEnd('/')
-            val token = app.preferences.getString("backend_token", "").orEmpty()
-            if (!validBackend(base) || token.length < 32) throw ReelFailure("Configure the import server in Soundly settings.", true)
+            val configuredBase = if (BuildConfig.DEBUG) app.preferences.getString("backend", "").orEmpty().trimEnd('/') else ""
+            val configuredToken = if (BuildConfig.DEBUG) app.preferences.getString("backend_token", "").orEmpty() else ""
+            val useTestServer = validBackend(configuredBase) && configuredToken.length >= 32
+            val base = if (useTestServer) configuredBase else "https://soundly-reel-api.onrender.com"
+            val token = configuredToken.takeIf { useTestServer }
             try {
                 setForeground(ForegroundInfo(progressId, notification("Adding audio to your library...").setOngoing(true).build(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
@@ -212,7 +214,7 @@ class ReelWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 val details = Sound(name = name, sourceApp = "Instagram", sourceUrl = reel, sourceCaption = caption)
                 val sound = library.save(draft.pcm, Edit(0, draft.pcm.duration), details, 128000, {}, media)
                 check(library.file(sound) != null)
-                resultNotification("Audio saved to Soundly.", sound.id, reel)
+                resultNotification("Audio saved to Verya.", sound.id, reel)
                 Result.success()
             } finally {
                 media.delete()
@@ -261,13 +263,14 @@ class ReelWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 }
 
-private class ReelService(private val base: String, private val token: String) {
+private class ReelService(private val base: String, private val token: String?) {
+    private val importsPath = if (token == null) "/api/v1/public/imports" else "/api/v1/imports"
     private fun connect(path: String): HttpURLConnection =
         (URL(base + path).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false
             connectTimeout = 10000
             readTimeout = 15000
-            setRequestProperty("Authorization", "Bearer $token")
+            token?.let { setRequestProperty("Authorization", "Bearer $it") }
         }
 
     private suspend fun json(path: String, body: JSONObject? = null): JSONObject {
@@ -292,9 +295,9 @@ private class ReelService(private val base: String, private val token: String) {
     }
 
     suspend fun resolve(reel: String, code: String): JSONObject = withTimeoutOrNull(175000) {
-        val job = json("/api/v1/imports", JSONObject().put("url", reel)).optString("jobId")
+        val job = json(importsPath, JSONObject().put("url", reel)).optString("jobId")
         if (!Regex("[a-f0-9]{32}").matches(job)) throw ReelFailure("The import server returned an invalid job.", false)
-        val path = "/api/v1/imports/$job"
+        val path = "$importsPath/$job"
         repeat(85) {
             val data = json(path)
             when (data.optString("state")) {
@@ -328,8 +331,8 @@ private class ReelService(private val base: String, private val token: String) {
 
     private fun failure(error: JSONObject?, status: Int) = ReelFailure(
         error?.optional("message")?.take(150) ?: when (status) {
-            401 -> "The Soundly server rejected the access token."
-            404 -> "The import expired. Retry the Reel."
+            401 -> "The Verya server rejected the access token."
+            404 -> "Reel importing is temporarily unavailable."
             429 -> "The import server is busy. Try again shortly."
             else -> "The import server returned HTTP $status."
         }, error?.optBoolean("retryable") == true || status in setOf(404, 429, 502, 503, 504))

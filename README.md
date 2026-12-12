@@ -1,12 +1,12 @@
-# Soundly
+# Verya
 
-Soundly saves the audio from a video on Android 10 or newer. Share a video file to Soundly or tap **Choose video** to select one on your phone. Soundly extracts the audio, names it using the video filename, and saves it to the library automatically.
+Verya saves sound clips on Android 10 or newer. Share an audio or video file to Verya, or tap **Choose a file**. Verya processes the file on your device and saves the audio in your library.
 
-If Instagram shares a Reel link, download the video in Instagram when its **Download** option is available. Then open Soundly and tap **Choose video**. A URL alone contains no video file for Soundly to process.
+If Instagram shares a Reel link, use Instagram’s **Download** option when it is available. Open Verya and select the downloaded video. Verya also supports direct public Reel imports when the hosted service is available.
 
 ## Install
 
-Open `artifacts/Soundly-v1.0.0-debug.apk` on your Android phone, or use `adb install -r artifacts/Soundly-v1.0.0-debug.apk`.
+Build the review APK with `./gradlew :app:assembleReview`. Install it with `adb install -r app/build/outputs/apk/review/app-review.apk`. See [PhonePe Appstore release notes](PHONEPE_RELEASE.md) for production signing and listing preparation.
 
 ## Build
 
@@ -27,13 +27,13 @@ Open a saved clip's menu and choose **Edit Audio**. The editor opens with the fu
 
 Long-press a clip to select it, then use **Add to pack**. Open **Packs** to switch between packs, reorder or remove sounds, and pin a pack after enabling quick access. Use **Pin audio shortcut** on a clip for direct playback from a compatible launcher.
 
-To show the floating soundboard, open **Settings** and tap **Enable floating panel**. Grant Android's display-over-other-apps permission, then return and tap Enable again. Drag the bubble to move it, tap to open the panel, and choose a sound to preview or share. Drag the panel down by its handle to return to the bubble. Use **Disable** in the foreground notification to stop the service. Add **Soundly Soundboard** from the system Quick Settings editor to open the in-app soundboard.
+To show the floating soundboard, open **Settings** and tap **Enable floating panel**. Grant Android's display-over-other-apps permission, then return and tap Enable again. Drag the bubble to move it, tap to open the panel, and choose a sound to preview or share. Drag the panel down by its handle to return to the bubble. Use **Disable** in the foreground notification to stop the service. Add **Verya Soundboard** from the system Quick Settings editor to open the in-app soundboard.
 
 ### Floating panel app selection
 
-Open **Settings → Allowed apps** and select the apps where you want to see the bubble. Enabling the panel opens Android's overlay and Usage Access settings as needed. Return to Soundly and enable the panel after granting the permissions. Soundly checks the active app on the device. The bubble stays hidden on the lock screen and outside the selected apps.
+Open **Settings → Allowed apps** and select the apps where you want to see the bubble. Enabling the panel opens Android's overlay and Usage Access settings as needed. Return to Verya and enable the panel after granting the permissions. Verya checks the active app on the device. The bubble stays hidden on the lock screen and outside the selected apps.
 
-Tap **Use audio**, then confirm. Soundly hands the file to the selected app if it accepts audio shares, or opens the Android share sheet. The receiving app controls the recipient and send buttons.
+Tap **Use audio**, then confirm. Verya hands the file to the selected app if it accepts audio shares, or opens the Android share sheet. The receiving app controls the recipient and send buttons.
 
 ### Share from the floating panel
 
