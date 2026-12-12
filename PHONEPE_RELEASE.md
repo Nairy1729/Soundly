@@ -46,7 +46,7 @@ try {
 
 ## Reel import
 
-Before uploading Verya 1.3.0, deploy the updated backend to Render and set `VERYA_PUBLIC_IMPORTS=1`. Keep `SOUNDLY_TOKEN` on Render for operator routes. The public endpoint limits queue size and submissions, separates operator jobs, and uses unguessable public job IDs for status and downloads. The provider must support authorized public Instagram media. Verify a real public Reel from Android and publish the revised privacy policy before submitting the update.
+Before uploading the Reel import update, deploy the updated backend to Render. The production hostname enables public Reel imports by default. Use `VERYA_PUBLIC_IMPORTS=0` to switch them off. Keep `SOUNDLY_TOKEN` on Render for operator routes. The public endpoint limits queue size and submissions, separates operator jobs, and uses unguessable public job IDs for status and downloads. The provider must support authorized public Instagram media. Verify a real public Reel from Android and publish the revised privacy policy before submitting the update.
 
 After the live flow is verified, add this to the store description.
 

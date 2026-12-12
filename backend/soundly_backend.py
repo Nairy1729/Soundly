@@ -339,7 +339,14 @@ async def read_import_body(request: Request) -> ImportBody:
 
 def create_app(resolver=None, token=None, spool=None, public_imports=None):
     if public_imports is None:
-        public_imports = os.getenv("VERYA_PUBLIC_IMPORTS") == "1"
+        configured_public_imports = os.getenv("VERYA_PUBLIC_IMPORTS")
+        if configured_public_imports is None:
+            public_imports = (
+                os.getenv("RENDER_EXTERNAL_HOSTNAME") == "soundly-reel-api.onrender.com"
+                and os.getenv("IS_PULL_REQUEST") != "true"
+            )
+        else:
+            public_imports = configured_public_imports == "1"
     token = token or os.getenv("SOUNDLY_TOKEN", "")
     spool = Path(spool or os.getenv("SOUNDLY_SPOOL", str(ROOT / ".spool")))
     jobs = {}

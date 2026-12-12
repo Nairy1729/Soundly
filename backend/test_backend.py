@@ -2,6 +2,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -22,6 +23,23 @@ class FailedDownload:
 
 
 class BackendTests(unittest.TestCase):
+    def test_public_import_default_matches_production_host(self):
+        public = "/api/v1/public/imports"
+        production = "soundly-reel-api.onrender.com"
+        cases = [
+            ({"RENDER_EXTERNAL_HOSTNAME": production}, 422),
+            ({"RENDER_EXTERNAL_HOSTNAME": production, "IS_PULL_REQUEST": "true"}, 503),
+            ({"RENDER_EXTERNAL_HOSTNAME": production, "VERYA_PUBLIC_IMPORTS": "0"}, 503),
+            ({"RENDER_EXTERNAL_HOSTNAME": "staging.onrender.com"}, 503),
+            ({"VERYA_PUBLIC_IMPORTS": "1"}, 422),
+        ]
+        for environment, expected in cases:
+            with self.subTest(environment=environment), patch.dict("os.environ", environment, clear=True), \
+                    tempfile.TemporaryDirectory() as spool, TestClient(
+                        create_app(FixtureResolver(), TOKEN, spool)
+                    ) as client:
+                self.assertEqual(client.post(public, json={}).status_code, expected)
+
     def test_public_import_is_opt_in_and_cannot_read_private_jobs(self):
         public = "/api/v1/public/imports"
         with tempfile.TemporaryDirectory() as spool, TestClient(

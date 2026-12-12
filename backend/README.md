@@ -32,4 +32,4 @@ Android’s ReelPipelineTest can be run with instrumentation arguments `fixtureB
 
 ## Public Verya imports
 
-Set `VERYA_PUBLIC_IMPORTS=1` on the Render service to enable `/api/v1/public/imports` and its status and media routes. The existing authenticated routes continue to use the operator token. Public imports use the configured provider allowlist and share the server admission and concurrency limits. Each client IP can start up to three new public jobs per hour. Job IDs grant read access to their corresponding public jobs until expiry.
+The production service at `soundly-reel-api.onrender.com` enables `/api/v1/public/imports` and its status and media routes by default. Preview and staging services can opt in with `VERYA_PUBLIC_IMPORTS=1`. Set `VERYA_PUBLIC_IMPORTS=0` to disable public imports. The existing authenticated routes continue to use the operator token. Public imports use the configured provider allowlist and share the server admission and concurrency limits. Each client IP can start up to three new public jobs per hour. Job IDs grant read access to their corresponding public jobs until expiry.
